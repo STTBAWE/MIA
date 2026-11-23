@@ -1,0 +1,17 @@
+{
+  "attack_methods": {
+    "en_miner": {
+      "implementation": "en_miner_smia_social_v1",
+      "attack_epochs": 150,
+      "attack_batch_size": 256,
+      "eval_batch_size": 4096,
+      "attack_lr": 0.05,
+      "dataset_learning_rates": {"ciao": 0.01},
+      "momentum": 0.9,
+      "dropout": 0.5,
+      "eval_interval": 2,
+      "patience": 30,
+      "gradient_clip": 5.0
+    }
+  }
+}

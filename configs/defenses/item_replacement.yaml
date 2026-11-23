@@ -1,0 +1,27 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "item_replacement",
+    "implementation": "item_replacement_positive_mask_raw_scores_v8",
+    "target_training": false,
+    "global_length": 5000,
+    "sampled_length": 1000,
+    "protected_prefix": 0,
+    "head_budget": 10,
+    "tail_budget": 40,
+    "eta": 0.5,
+    "proposal_count": 100,
+    "hidden_dims": [
+      128,
+      64
+    ],
+    "dropout": 0.1,
+    "lr": 0.001,
+    "weight_decay": 0.0,
+    "batch_size": 512,
+    "max_epochs": 200,
+    "patience": 10,
+    "distillation_weight": 1.0,
+    "temperature": 1.0
+  }
+}

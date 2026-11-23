@@ -1,0 +1,15 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "sal",
+    "lambda_sal": 0.1,
+    "lambda_priv": 0.1,
+    "pri_ratio": 1.0,
+    "warmup_epochs": 5,
+    "defender_epochs": 3,
+    "defender_lr": 0.01,
+    "defender_batch_size": 256,
+    "pair_batch_size": 512,
+    "defender_dropout": 0.5
+  }
+}

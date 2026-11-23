@@ -1,0 +1,10 @@
+{
+  "recommender": {"target_backbone": "design", "shadow_backbone": "design"},
+  "model": {
+    "embedding_dim": 64,
+    "num_layers": 2,
+    "reg_weight": 0.001,
+    "distill_weight": 0.0,
+    "implementation": "smia_main_design_v1"
+  }
+}

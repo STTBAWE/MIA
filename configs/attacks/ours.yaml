@@ -1,0 +1,15 @@
+{
+  "shadow": {
+    "epochs": 150,
+    "early_stopping": {
+      "enabled": true,
+      "eval_interval": 3,
+      "stopping_step": 10
+    }
+  },
+  "attack_methods": {
+    "ours": {
+      "implementation": "fixed_rank5_residual_transformer_neighbor_aug_v1"
+    }
+  }
+}

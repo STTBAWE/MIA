@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.ipynb_checkpoints/
+raw_data/
+outputs/
+outputs_*/
+archive/
+
+# Experiment data and generated outputs are intentionally local.
+artifacts/
+pipeline_runs/
+artifacts_*/
+pipeline_runs_*/
+ablation_runs_*/
+exploratory_runs_*/

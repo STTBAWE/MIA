@@ -1,0 +1,27 @@
+{
+  "attack_methods": {
+    "sr_miars": {
+      "implementation": "sr_miars_independent_unweighted_concat_v3",
+      "shadow": {
+        "epochs": 150,
+        "batch_size": 1024,
+        "lr": 0.001,
+        "early_stopping": {
+          "enabled": true,
+          "eval_interval": 3,
+          "stopping_step": 10
+        }
+      },
+      "hidden_dims": [128, 64],
+      "dropout": 0.1,
+      "optimizer": "adam",
+      "momentum": 0.9,
+      "weight_decay": 0,
+      "attack_lr": 0.001,
+      "attack_epochs": 200,
+      "attack_batch_size": 512,
+      "eval_batch_size": 4096,
+      "patience": 10
+    }
+  }
+}

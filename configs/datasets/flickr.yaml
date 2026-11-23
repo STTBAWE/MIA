@@ -1,0 +1,15 @@
+{
+  "dataset": {"name": "flickr"},
+  "raw_dataset": {
+    "interactions_path": "flickr/flickr.rating",
+    "social_edges_path": "flickr/flickr.links"
+  },
+  "preprocessing": {
+    "min_user_interactions": 3,
+    "min_item_interactions": 3,
+    "min_social_neighbors": 0,
+    "min_raw_interaction_score": null,
+    "require_social_users_for_interactions": true,
+    "force_undirected_social": true
+  }
+}

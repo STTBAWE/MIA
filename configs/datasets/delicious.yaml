@@ -1,0 +1,18 @@
+{
+  "dataset": {"name": "delicious"},
+  "raw_dataset": {
+    "interactions_path": "delicious/user_taggedbookmarks.dat",
+    "social_edges_path": "delicious/user_contacts.dat",
+    "preprocessing_version": "delicious_distinct_bookmarks_binary_v1",
+    "interaction_merge_policy": "distinct_user_bookmark_binary_v1",
+    "interaction_weight_mode": "binary"
+  },
+  "preprocessing": {
+    "min_user_interactions": 3,
+    "min_item_interactions": 3,
+    "min_social_neighbors": 0,
+    "min_raw_interaction_score": null,
+    "require_social_users_for_interactions": true,
+    "force_undirected_social": true
+  }
+}

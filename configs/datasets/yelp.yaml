@@ -1,0 +1,21 @@
+{
+  "dataset": {"name": "yelp"},
+  "raw_dataset": {
+    "interactions_path": null,
+    "interactions_paths": [
+      "yelp/yelp.train.rating",
+      "yelp/yelp.val.rating",
+      "yelp/yelp.test.rating"
+    ],
+    "interaction_merge_policy": "merge_all_source_splits_resplit_v1",
+    "social_edges_path": "yelp/yelp.links"
+  },
+  "preprocessing": {
+    "min_user_interactions": 3,
+    "min_item_interactions": 3,
+    "min_social_neighbors": 0,
+    "min_raw_interaction_score": null,
+    "require_social_users_for_interactions": true,
+    "force_undirected_social": true
+  }
+}

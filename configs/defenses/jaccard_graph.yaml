@@ -1,0 +1,11 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "jaccard_graph",
+    "implementation": "jaccard_graph_edge_ratio_v2",
+    "target_training": true,
+    "edge_ratio": 1.0,
+    "block_size": 512
+  },
+  "target": {"social_graph_protocol": "jaccard_reconstructed_social_v1"}
+}

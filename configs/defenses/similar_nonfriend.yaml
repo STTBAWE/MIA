@@ -1,0 +1,12 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "similar_nonfriend",
+    "implementation": "similar_nonfriend_alignment_v1",
+    "target_training": true,
+    "num_neighbors": 10,
+    "lambda_sim": 0.1,
+    "warmup_epochs": 5,
+    "block_size": 512
+  }
+}

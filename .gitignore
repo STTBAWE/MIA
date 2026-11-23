@@ -1,0 +1,45 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.ipynb_checkpoints/
+.agents/
+.codex/
+
+# 本地评估数据和环境密钥不进入版本管理。
+.jbeval/
+.env
+.env.*
+!.env.example
+
+# Raw datasets and all generated experiment artifacts stay outside Git.
+raw_data/
+outputs/
+outputs_*/
+legacy/smia_original_artifacts/
+
+# 本地参考源码、论文材料、旧配置和迁移记录不属于发布代码。
+/local_only/
+/smia/
+/绘图/
+/*.docx
+/*.pptx
+~$*
+
+# 数据压缩包和训练权重由用户另行保存，不进入源码仓库。
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Local environments and temporary migration files.
+.venv/
+venv/
+env/
+*.tmp
+*.bak
