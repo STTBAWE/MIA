@@ -2,8 +2,8 @@
 
 主运行器按公共→数据集→推荐骨干→防御→可选override合并配置，为每个实验建立独立
 输出目录，同时让相同dataset/seed共享预处理、社交划分和候选集合。它按顺序调度
-preprocess、Stage 1目标推荐器和Top-K由五种攻击共享；Stage 2起分别调度Our-MIA与
-SMIA，En_MIARS/En_MINER复用SMIA影子，SR-MIARS独立训练无权影子。
+preprocess、Stage 1目标推荐器和Top-K由三种攻击共享；Stage 2起分别调度Our-MIA与
+SMIA，En_MINER复用SMIA影子。
 用户应从根目录的 ``run_experiment.py`` 启动。
 """
 
@@ -49,11 +49,11 @@ from train.ours_shadow import (
 )
 
 
-# Delicious标签与Gowalla签到均用独立读取器去重、二值化，不能把第三列当作评分。
-DATASETS = ("flickr", "ciao", "epinions", "yelp", "lastfm", "ciaodvd", "douban_movie", "delicious", "douban_book", "gowalla")
+# Gowalla签到使用独立读取器去重、二值化，不能把时间戳当作评分。
+DATASETS = ("flickr", "ciaodvd", "gowalla")
 BACKBONES = ("design", "diffnetpp")
-DEFENSES = ("nodef", "sal", "item_replacement", "jaccard_graph", "nonfriend_mean", "similar_nonfriend")
-ATTACKS = ("ours", "smia", *SOCIAL_ATTACKS, "sr_miars")
+DEFENSES = ("nodef", "sal", "item_replacement")
+ATTACKS = ("ours", "smia", *SOCIAL_ATTACKS)
 SHARED_INPUTS_SCHEMA = "shared_inputs_v2"
 COMMON_STAGES = (
     "preprocess",
@@ -67,8 +67,6 @@ SMIA_STAGES = ("smia_shadow_data", "smia_shadow", "smia_features", "smia_attack"
 # 新 baseline 共用 SMIA 前两个影子阶段，只新增各自的特征、分类器和测试。
 SOCIAL_ATTACK_STAGES = tuple(f"{name}_{stage}" for name in SOCIAL_ATTACKS
                              for stage in ("features", "attack", "eval"))
-# SR-MIARS 使用独立无权影子，不隐式运行 Ours 或 SMIA 的影子阶段。
-SR_MIARS_STAGES = tuple(f"sr_miars_{stage}" for stage in ("shadow", "features", "attack", "eval"))
 STAGE_ALIASES = {
     "preprocess": "preprocess",
     "split": "split",
@@ -87,7 +85,7 @@ STAGE_ALIASES = {
     "train_attack": "ours_attack",
     "eval": "ours_eval",
     "evaluate": "ours_eval",
-    **{stage: stage for stage in OURS_STAGES + SMIA_STAGES + SOCIAL_ATTACK_STAGES + SR_MIARS_STAGES},
+    **{stage: stage for stage in OURS_STAGES + SMIA_STAGES + SOCIAL_ATTACK_STAGES},
 }
 _VERIFIED_SHARED_MANIFESTS: set[tuple[Any, ...]] = set()
 
@@ -120,10 +118,6 @@ def parse_args() -> argparse.Namespace:
         help="Reuse a compatible Stage 3 cache from another run tag when rerunning attack/eval.",
     )
     parser.add_argument("--override_config", default=None)
-    parser.add_argument("--sr_miars_optimizer", choices=("adam", "sgd"), default=None,
-                        help="Override only the SR-MIARS classifier optimizer; Adam uses lr=0.001, SGD uses lr=0.05.")
-    parser.add_argument("--sr_miars_lr", type=float, default=None,
-                        help="Override the SR-MIARS classifier learning rate after optimizer selection.")
     parser.add_argument("--stages", nargs="+", default=["all"])
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--execute", action="store_true")
@@ -152,8 +146,6 @@ def normalize_stages(raw_stages: list[str], attacks: list[str]) -> list[str]:
         for name in SOCIAL_ATTACKS:
             if name in attacks:
                 stages.extend(f"{name}_{stage}" for stage in ("features", "attack", "eval"))
-        if "sr_miars" in attacks:
-            stages.extend(SR_MIARS_STAGES)
         return stages
     stages: list[str] = []
     for raw_stage in raw_stages:
@@ -297,12 +289,10 @@ def validate_composed_config(
         raise ValueError("An override config may not change dataset.name")
     if config["recommender"]["target_backbone"] != backbone:
         raise ValueError("An override config may not change the target backbone")
-    # 仅 Jaccard baseline 可使用重构图协议，其余方法仍须使用真实完整图。
+    if config["defense"].get("mode") != defense:
+        raise ValueError(f"Defense mode mismatch for {defense}")
+    # 保留的三种条件都使用完整真实图，禁止覆盖成其他图协议。
     graph_protocol = TARGET_SOCIAL_GRAPH_PROTOCOL
-    if defense == "jaccard_graph":
-        from defend.jaccard_graph import GRAPH_PROTOCOL
-
-        graph_protocol = GRAPH_PROTOCOL
     if config.get("target", {}).get("social_graph_protocol") != graph_protocol:
         raise ValueError(
             "target.social_graph_protocol must be "
@@ -336,9 +326,6 @@ def validate_composed_config(
         if name in attacks:
             from baselines.social_attacks.pipeline import settings
             settings(config, name)
-    if "sr_miars" in attacks:
-        from baselines.sr_miars.pipeline import settings as sr_miars_settings
-        sr_miars_settings(config)
     # 3. 校验 Stage 4 多学习率和第一轮细粒度验证协议。
     attack_cfg = config.get("attack", {})
     learning_rates = attack_cfg.get("lr_candidates")
@@ -364,24 +351,10 @@ def validate_composed_config(
         return
     if not config["defense"].get("enabled"):
         raise ValueError(f"{defense} requires defense.enabled=true")
-    if defense not in {"sal", "item_replacement", "jaccard_graph", "nonfriend_mean", "similar_nonfriend"}:
+    if defense not in {"sal", "item_replacement"}:
         raise ValueError(f"Unsupported defense: {defense}")
-    if config["defense"].get("mode") != defense:
-        raise ValueError(f"Defense mode mismatch for {defense}")
     if defense == "item_replacement":
         validate_item_replacement_config(config)
-    elif defense == "jaccard_graph":
-        from defend.jaccard_graph import validate_config
-
-        validate_config(config)
-    elif defense == "nonfriend_mean":
-        from defend.nonfriend_mean import validate_config
-
-        validate_config(config)
-    elif defense == "similar_nonfriend":
-        from defend.similar_nonfriend import validate_config
-
-        validate_config(config)
 
 
 def build_experiment_config(
@@ -397,8 +370,6 @@ def build_experiment_config(
     output_root: str | Path = "outputs",
     run_tag: str = "main",
     override_config: str | Path | None = None,
-    sr_miars_optimizer: str | None = None,
-    sr_miars_lr: float | None = None,
 ) -> dict[str, Any]:
     """合并配置并注入实验名、共享目录、输出目录、run_tag 与 resume 状态。
 
@@ -410,7 +381,6 @@ def build_experiment_config(
         data_root/output_root: 原始数据和统一产物根目录。
         run_tag: 隔离不同调参或评估口径的标签。
         override_config: 最后合并的小型覆盖配置。
-        sr_miars_optimizer/sr_miars_lr: 仅覆盖 SR-MIARS 攻击 MLP，命令行优先于配置。
 
     Returns:
         已解析绝对路径、共享签名和实验身份的完整配置字典。
@@ -418,21 +388,14 @@ def build_experiment_config(
 
     # 1. 按“公共→数据集→骨干→防御→攻击→override”顺序合并配置。
     selected_attacks = list(attacks or ["ours"])
+    if dataset not in DATASETS or backbone not in BACKBONES or defense not in DEFENSES:
+        raise ValueError("Unsupported dataset, backbone or defense")
+    if any(name not in ATTACKS for name in selected_attacks):
+        raise ValueError("Unsupported attack")
     layers: list[str | Path] = list(config_layers(dataset, backbone, defense, selected_attacks))
     if override_config:
         layers.append(resolve_project_path(override_config))
     config = compose_configs(layers)
-    if sr_miars_optimizer is not None or sr_miars_lr is not None:
-        if "sr_miars" not in selected_attacks:
-            raise ValueError("--sr_miars_optimizer/--sr_miars_lr require --attacks sr_miars")
-        method = config["attack_methods"]["sr_miars"]
-        if sr_miars_optimizer is not None:
-            if sr_miars_optimizer not in {"adam", "sgd"}:
-                raise ValueError("sr_miars_optimizer must be 'adam' or 'sgd'")
-            method.update(optimizer=sr_miars_optimizer,
-                          attack_lr=0.001 if sr_miars_optimizer == "adam" else 0.05)
-        if sr_miars_lr is not None:
-            method["attack_lr"] = sr_miars_lr
     # 2. CLI Top-K 具有最高优先级；原始数据相对路径统一锚定 data_root。
     if topk is not None:
         config.setdefault("target", {})["topk"] = int(topk)
@@ -662,20 +625,13 @@ def stage_script(dataset: str, stage: str) -> str:
     """把标准阶段映射到对应Python入口文件。"""
 
     if stage == "preprocess":
-        relative = (
-            "data/preprocess_flickr.py"
-            if dataset in {"flickr", "yelp", "lastfm", "ciaodvd", "douban_movie", "delicious", "douban_book", "gowalla"}
-            else "data/preprocess.py"
-        )
-        return str(MIA_ROOT / relative)
+        return str(MIA_ROOT / "data" / "preprocess_flickr.py")
     if stage == "split":
         return str(MIA_ROOT / "data" / "prepare_social_split.py")
     if stage.startswith("smia_"):
         return str(PROJECT_ROOT / "baselines" / "smia" / "pipeline.py")
     if any(stage.startswith(f"{name}_") for name in SOCIAL_ATTACKS):
         return str(PROJECT_ROOT / "baselines" / "social_attacks" / "pipeline.py")
-    if stage in SR_MIARS_STAGES:
-        return str(PROJECT_ROOT / "baselines" / "sr_miars" / "pipeline.py")
     relative = {
         "target": "train/train_target.py",
         "topk": "train/generate_topk.py",
@@ -699,7 +655,7 @@ def build_command(
     """构造不经shell拼接的阶段子进程命令参数。"""
 
     command = [python_bin, stage_script(dataset, stage), "--config", str(config_path)]
-    if stage.startswith("smia_") or any(stage.startswith(f"{name}_") for name in SOCIAL_ATTACKS) or stage in SR_MIARS_STAGES:
+    if stage.startswith("smia_") or any(stage.startswith(f"{name}_") for name in SOCIAL_ATTACKS):
         command.extend(["--stage", stage])
     if stage3_source_dir is not None and stage in {"ours_attack", "ours_eval"}:
         command.extend(["--stage3_dir", str(stage3_source_dir)])
@@ -879,8 +835,6 @@ def _required_topk_downstream_stages(attacks: list[str]) -> set[str]:
     for name in SOCIAL_ATTACKS:
         if name in attacks:
             required.update(f"{name}_{stage}" for stage in ("features", "attack", "eval"))
-    if "sr_miars" in attacks:
-        required.update(SR_MIARS_STAGES)
     return required
 
 
@@ -943,7 +897,7 @@ def archive_topk_dependent_artifacts(run_dir: Path, old_topk: int, new_topk: int
     # 5. 仅归档 Top-K 及下游阶段日志，返回证据目录供运行器报告。
     logs_dir = run_dir / "logs"
     archived_logs = archive_dir / "logs"
-    dependent_logs = {f"{stage}.log" for stage in OURS_STAGES + SMIA_STAGES + SOCIAL_ATTACK_STAGES + SR_MIARS_STAGES}
+    dependent_logs = {f"{stage}.log" for stage in OURS_STAGES + SMIA_STAGES + SOCIAL_ATTACK_STAGES}
     dependent_logs.add("topk.log")
     dependent_logs.add("rec_eval.log")
     for name in sorted(dependent_logs):
@@ -1115,14 +1069,7 @@ def _run_artifact_audit(config: dict[str, Any]) -> dict[str, Any]:
     negative_ratio = int(config.get("attack", {}).get("train_negative_ratio", 1))
     paths = {'prepared_dataset_bundle': shared_dir / 'data' / 'prepared' / 'dataset_bundle.json', 'target_private_social_edges': shared_dir / 'data' / 'prepared' / 'social_edges.csv', 'social_split_manifest': shared_dir / 'splits' / 'split_manifest.json', 'attacker_observed_social_edges': shared_dir / 'splits' / 'observed_edges.csv', 'validation_positive_edges': shared_dir / 'splits' / 'val_pos.csv', 'validation_negative_edges': shared_dir / 'splits' / 'val_neg.csv', 'test_positive_edges': shared_dir / 'splits' / 'test_pos.csv', 'test_negative_balanced': shared_dir / 'splits' / 'test_neg_balanced.csv', 'test_negative_x10': shared_dir / 'splits' / 'test_neg_x10.csv', 'test_negative_x100': shared_dir / 'splits' / 'test_neg_x100.csv', 'target_checkpoint': target_dir / 'model.ckpt', 'target_metadata': target_dir / 'metadata.json', 'target_topk': topk_dir / 'topk_target.csv', 'target_topk_original': topk_dir / 'topk_original.csv', 'target_topl_internal': topk_dir / 'topl_internal.csv', 'ours_attack_train_negatives': candidates_dir / f'attack_train_negatives_ratio{negative_ratio}.csv', 'smia_attack_train_pairs': run_dir / 'attacks' / 'smia' / 'stage2_shadow_data' / 'attack_train_pairs.csv'}
     mode = config.get("defense", {}).get("mode")
-    if "sr_miars" in config.get("experiment", {}).get("attacks", []):
-        # 新 baseline 固定 1:1 负例，即使 Ours 被单独 override 为其他比例也独立记录。
-        paths["sr_miars_attack_train_negatives"] = candidates_dir / "attack_train_negatives_ratio1.csv"
-        for label, relative in (("checkpoint", "model.ckpt"), ("items", "item_embeddings.pt"),
-                                ("metadata", "metadata.json"), ("ui", "shadow_interactions.csv"),
-                                ("observed", "shadow_observed_edges.csv")):
-            paths[f"sr_miars_shadow_{label}"] = run_dir / "attacks/sr_miars/stage2_shadow" / relative
-    for name in (*SOCIAL_ATTACKS, "sr_miars"):
+    for name in SOCIAL_ATTACKS:
         if name in config.get("experiment", {}).get("attacks", []):
             # 独立记录特征和模型哈希，不能把同目录下其他攻击的完成文件当作本方法。
             for label, relative in (("features", "stage3_features/metadata.json"),
@@ -1131,18 +1078,6 @@ def _run_artifact_audit(config: dict[str, Any]) -> dict[str, Any]:
                                     ("training", "stage4_attack/training_metadata.json"),
                                     ("metrics", "stage4_attack/attack_metrics.json")):
                 paths[f"{name}_{label}"] = run_dir / "attacks" / name / relative
-    if mode in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"}:
-        # 明确区分真实标签图与实际训练图，不能把重构图当作攻击真值。
-        paths["target_training_social_edges"] = (
-            target_dir / "jaccard_graph/social_edges.csv" if mode == "jaccard_graph"
-            else paths["target_private_social_edges"])
-        paths["target_baseline_manifest"] = target_dir / mode / "manifest.json"
-        if mode == "nonfriend_mean":
-            paths["target_nonfriend_samples"] = target_dir / mode / "nonfriends.pt"
-        if mode == "similar_nonfriend":
-            # 固定集合与逐轮诊断归属当前目标训练，不写入共享真值或攻击划分。
-            paths["target_similar_nonfriends"] = target_dir / mode / "similar_nonfriends.pt"
-            paths["target_alignment_diagnostics"] = target_dir / mode / "training_diagnostics.json"
     return {
         name: audit
         for name, path in paths.items()
@@ -1217,14 +1152,11 @@ def update_manifest(
         "target_graph_contract": {
             "target_social_graph_protocol": config["target"]["social_graph_protocol"],
             "target_social_graph_sha256": common_hashes.get(
-                "target_training_social_edges" if config["defense"]["mode"] == "jaccard_graph"
-                else "target_private_social_edges", ""),
+                "target_private_social_edges", ""),
             "attacker_observed_graph_sha256": common_hashes.get(
                 "attacker_observed_social_edges", ""
             ),
             "num_target_social_edges": target_metadata.get("num_target_social_edges", ""),
-            **({"target_defense_contract": target_metadata.get("target_defense_contract", {})}
-               if config["defense"]["mode"] in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"} else {}),
         },
         "target_source_contract": config.get("experiment", {}).get(
             "target_source_contract", {}
@@ -1320,13 +1252,11 @@ def _stage_completion_file(config: dict[str, Any], stage: str) -> Path:
         "smia_attack": run_dir / "attacks" / "smia" / "stage4_attack" / "training_metadata.json",
         "smia_eval": run_dir / "attacks" / "smia" / "stage4_attack" / "attack_metrics.json",
     }
-    for name in (*SOCIAL_ATTACKS, "sr_miars"):
+    for name in SOCIAL_ATTACKS:
         root = run_dir / "attacks" / name
         sentinels.update({f"{name}_features": root / "stage3_features/metadata.json",
                           f"{name}_attack": root / "stage4_attack/training_metadata.json",
                           f"{name}_eval": root / "stage4_attack/attack_metrics.json"})
-    # bundle 在公共训练器导出中途已生成，必须等独立原子完成标记才能跳过阶段。
-    sentinels["sr_miars_shadow"] = run_dir / "attacks/sr_miars/stage2_shadow/completion.json"
     return sentinels[stage]
 
 
@@ -1387,12 +1317,6 @@ def _target_graph_contract_from_files(config: dict[str, Any]) -> dict[str, Any]:
     for path in (private_graph, observed_graph):
         if not path.is_file():
             raise FileNotFoundError(f"Social-graph audit input is missing: {path}")
-    if config.get("defense", {}).get("mode") in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"}:
-        from data.bundle import DatasetBundle, load_bundle
-
-        bundle = load_bundle(str(shared_dir / "data/prepared/dataset_bundle.json"), DatasetBundle)
-        graph = load_target_social_graph(config, bundle)
-        return {**graph.metadata(), "attacker_observed_graph_sha256": sha256_file(observed_graph)}
     return {
         "target_social_graph_protocol": TARGET_SOCIAL_GRAPH_PROTOCOL,
         "target_social_graph_sha256": sha256_file(private_graph),
@@ -1473,9 +1397,6 @@ def validate_completed_stage_for_resume(
         return
     run_dir = Path(config["experiment"]["output_dir"])
     target_contract = _target_graph_contract_from_files(config)
-    if config.get("defense", {}).get("mode") in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"} and stage not in {"target", "topk"}:
-        # 新 baseline 的所有下游缓存都以实际目标模型的图/损失身份为前提。
-        _validate_target_checkpoint_for_resume(config, target_contract)
 
     # 2. 三个公共阶段必须共同引用同一完整目标图；Top-K还绑定K值与CSV本身。
     if stage == "target":
@@ -1530,10 +1451,6 @@ def validate_completed_stage_for_resume(
                 raise ValueError("item_replacement sampled candidate binding mismatch")
         return
 
-    if stage in SR_MIARS_STAGES:
-        from baselines.sr_miars.pipeline import audit_artifacts as audit_sr_miars
-        audit_sr_miars(config, stage.rsplit("_", 1)[1])
-        return
     for name in SOCIAL_ATTACKS:
         if stage.startswith(f"{name}_"):
             from baselines.social_attacks.pipeline import audit_artifacts
@@ -1658,7 +1575,7 @@ def main() -> None:
         raise ValueError("SMIA shadow stages require SMIA or a shared-social baseline")
     if any(stage in SMIA_STAGES[2:] for stage in stages) and "smia" not in args.attacks:
         raise ValueError("SMIA classifier stages require --attacks smia")
-    for name in (*SOCIAL_ATTACKS, "sr_miars"):
+    for name in SOCIAL_ATTACKS:
         if any(stage.startswith(f"{name}_") for stage in stages) and name not in args.attacks:
             raise ValueError(f"{name} stages require --attacks {name}")
     if args.stage3_source_run_tag and not set(stages).issubset({"ours_attack", "ours_eval"}):
@@ -1685,8 +1602,6 @@ def main() -> None:
                         output_root=output_root,
                         run_tag=args.run_tag,
                         override_config=args.override_config,
-                        sr_miars_optimizer=args.sr_miars_optimizer,
-                        sr_miars_lr=args.sr_miars_lr,
                     )
                     target_source_dir = None
                     if args.target_source_run_dir:
@@ -1876,8 +1791,6 @@ def main() -> None:
                             "ours_shadow",
                             "ours_attack",
                             "smia_shadow_data",
-                            # 特征准备会首次生成与 Ours 共用的确定性训练负例。
-                            "sr_miars_features",
                         }:
                             write_shared_manifest(
                                 Path(config["experiment"]["shared_dir"]),

@@ -8,13 +8,13 @@
 python run_experiment.py --datasets flickr --backbones design --defenses nodef --attacks ours smia en_miner --seeds 41 --topk 50 --run_tag three_attacks_seed41 --stages all --execute
 ```
 
-增加 `en_miars sr_miars` 可评价五种攻击。DESIGN／DiffNet++ 对应参数为 `design`／`diffnetpp`。`--datasets`、`--backbones`、`--defenses`、`--seeds` 接受多个值，执行其组合；攻击共享同一条件的目标和公开列表。
+仅保留 Ours、SMIA、En_MINER 三种攻击。DESIGN／DiffNet++ 对应参数为 `design`／`diffnetpp`。`--datasets`、`--backbones`、`--defenses`、`--seeds` 接受多个值，执行其组合；攻击共享同一条件的目标和公开列表。
 
 只运行常规入口时，省略 `--execute` 会进行配置检查并展示命令，不开始训练。新比较使用新标签；向同一标签改变攻击组合或其他语义参数会被恢复校验拒绝。
 
-## No Defense 与三种防御
+## No Defense 与两种防御
 
-下面从头训练同 seed 的 No Defense、SAL、item_replacement、Jaccard，仅评价 Ours。item 门槛由当前有效配置 `configs/tuning/item_eta080.yaml` 覆盖为 0.8；不改变正式默认值 0.5。
+下面从头训练同 seed 的 No Defense、SAL、item_replacement，仅评价 Ours。item 门槛由当前有效配置 `configs/tuning/item_eta080.yaml` 覆盖为 0.8；不改变正式默认值 0.5。
 
 PowerShell：
 
@@ -24,7 +24,7 @@ $dataset = 'ciaodvd'             # 也可用 flickr、gowalla 等已准备的数
 $backbone = 'design'             # 或 diffnetpp
 $seed = 41
 $runTag = "${dataset}_${backbone}_eta080_seed${seed}"
-foreach ($defense in 'nodef', 'sal', 'item_replacement', 'jaccard_graph') {
+foreach ($defense in 'nodef', 'sal', 'item_replacement') {
     $experimentArgs = @('run_experiment.py', '--datasets', $dataset, '--backbones', $backbone,
         '--defenses', $defense, '--attacks', 'ours', '--seeds', "$seed", '--topk', '50',
         '--run_tag', $runTag, '--stages', 'all', '--resume', '--execute')
@@ -45,7 +45,7 @@ dataset=ciaodvd
 backbone=design
 seed=41
 run_tag="${dataset}_${backbone}_eta080_seed${seed}"
-for defense in nodef sal item_replacement jaccard_graph; do
+for defense in nodef sal item_replacement; do
     extra_args=()
     if [[ "$defense" == item_replacement ]]; then
         extra_args=(--override_config configs/tuning/item_eta080.yaml
@@ -57,7 +57,7 @@ for defense in nodef sal item_replacement jaccard_graph; do
 done
 ```
 
-`nonfriend_mean` 和 `similar_nonfriend` 可作为其他独立防御运行，也需要训练自己的目标推荐器。SAL 和三种训练期 baseline 不允许冻结目标复用。`item_replacement` 可通过通用来源接口只读复用兼容的同 seed No Defense 目标。
+SAL 使用独立目标训练器，不允许冻结目标复用。`item_replacement` 可通过通用来源接口只读复用兼容的同 seed No Defense 目标。
 
 ## 最终四项攻击消融
 
@@ -75,7 +75,7 @@ python -m MIA.run_attack_ablations --datasets ciaodvd --backbones design --defen
 | `shadow_user_only` | 删除整个列表分段／Transformer 表示分支；以影子用户 embedding 构造自身和邻居配对特征 |
 | `no_residual_transformer` | 保留五段固定池化及影子用户 embedding，跳过 Transformer 和该编码阶段训练 |
 
-`--run_tag` 必须指向同一来源完整实验；若使用非默认 `--output_root`，两条命令都须传入相同根目录。消融不加 `--execute` 时仅展示计划。结果位于 `outputs/attack_ablations/`，宽表为 `diagnostics.csv`，不覆盖常规 12 列汇总。其他三项探索消融仍可显式选择；默认组合保持原样。
+`--run_tag` 必须指向同一来源完整实验；若使用非默认 `--output_root`，两条命令都须传入相同根目录。消融不加 `--execute` 时仅展示计划。结果位于 `outputs/attack_ablations/`，宽表为 `diagnostics.csv`，不覆盖常规 12 列汇总。默认组合就是表中的四项，也可显式选择其中一部分。
 
 ## 攻击超参：K 和可见社交比例
 
@@ -135,16 +135,7 @@ for eta in 0.50 0.55 0.60 0.65 0.70 0.75 0.80 0.85 0.90; do
 done
 ```
 
-同理可覆盖 `proposal_count`，或为 Jaccard 覆盖 `edge_ratio`；后者必须重新训练目标，不能套用上述冻结目标参数。`configs/tuning/jaccard_r050.yaml`、`jaccard_r200.yaml` 是有效示例。改变其他字段时仍受方法版本约束，不能跳过配置和来源检查。
-
-## SR-MIARS 优化器对照
-
-```bash
-python run_experiment.py --datasets flickr --backbones design --defenses nodef --attacks sr_miars --seeds 41 --run_tag sr_miars_adam --stages all --execute
-python run_experiment.py --datasets flickr --backbones design --defenses nodef --attacks sr_miars --seeds 41 --sr_miars_optimizer sgd --run_tag sr_miars_sgd --stages all --execute
-```
-
-不指定时 Adam 学习率为 0.001；显式选择 SGD 时学习率为 0.05、momentum=0.9，可用 `--sr_miars_lr` 最后覆盖。只影响 SR-MIARS 分类 MLP，不影响独立影子训练或其他攻击。
+同理可覆盖 `proposal_count`。其他配置仍受方法版本约束，不能跳过参数和来源检查。
 
 ## 恢复、结果和旧实验
 

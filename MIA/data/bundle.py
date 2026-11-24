@@ -16,18 +16,12 @@ from pathlib import Path, PureWindowsPath
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 USER_REPR_CACHE_SCHEMA_VERSION = 4
 RANK_TRANSFORMER_ENCODER_METHOD = "fixed_rank5_residual_transformer"
-SINGLE_TOKEN_RANK_TRANSFORMER_METHOD = "full_rank_pool_residual_transformer"
-UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD = "fixed_rank5_uniform_pool_residual_transformer"
 FIXED_RANK_NO_TRANSFORMER_METHOD = "fixed_rank5_log_pool_no_transformer"
 SHADOW_USER_ONLY_METHOD = "shadow_user_only"
-RANK_TRANSFORMER_NO_SHADOW_USER_METHOD = "fixed_rank5_residual_transformer_no_shadow_user"
 SUPPORTED_USER_REPR_METHODS = {
     RANK_TRANSFORMER_ENCODER_METHOD,
-    SINGLE_TOKEN_RANK_TRANSFORMER_METHOD,
-    UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD,
     FIXED_RANK_NO_TRANSFORMER_METHOD,
     SHADOW_USER_ONLY_METHOD,
-    RANK_TRANSFORMER_NO_SHADOW_USER_METHOD,
 }
 
 

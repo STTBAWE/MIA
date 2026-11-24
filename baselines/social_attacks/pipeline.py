@@ -1,4 +1,4 @@
-"""En_MIARS / En_MINER 共用流程：冻结社交影子表示，仅训练独立攻击分类器。"""
+"""En_MINER 共用流程：冻结社交影子表示，仅训练独立攻击分类器。"""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ from utils.seed import set_seed
 
 SELECTION_PROTOCOL = "validation_auc_only_v2"
 FEATURE_DEFINITIONS = {
-    "en_miars": "social_raw_item_mean_pair_concat_v1",
     "en_miner": "social_raw_bidirectional_l1_l2_cosine_author_bray_curtis_v1",
 }
 
@@ -127,7 +126,7 @@ def _contract(config: dict, method: str) -> dict:
     dimension, k = int(config["model"]["embedding_dim"]), int(config["target"]["topk"])
     return {**source, "method": method, "implementation": IMPLEMENTATIONS[method],
             "feature_definition": FEATURE_DEFINITIONS[method], "epsilon": EPSILON,
-            "input_dim": 2 * dimension if method == "en_miars" else 8 * k,
+            "input_dim": 8 * k,
             "embedding_dim": dimension, "topk": k, "seed": int(config["seed"]),
             "training_parameters": cfg, "source_topk_sha256": _hash(paths["topk"]),
             "train_pairs_sha256": _hash(paths["pairs"]),
@@ -378,7 +377,7 @@ def evaluate_attack(config: dict, method: str) -> None:
 def main() -> None:
     """统一流水线通过方法名前缀定位功能，不需要额外训练目标或复制影子模型。"""
 
-    parser = argparse.ArgumentParser(description="Run an En_MIARS / En_MINER stage")
+    parser = argparse.ArgumentParser(description="Run an En_MINER stage")
     parser.add_argument("--config", required=True)
     parser.add_argument("--stage", required=True, choices=[f"{name}_{stage}" for name in METHODS
                                                          for stage in ("features", "attack", "eval")])

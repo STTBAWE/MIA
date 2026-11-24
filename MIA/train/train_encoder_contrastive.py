@@ -30,9 +30,6 @@ from attacks.sampling import UNIFORM_NEGATIVE_SAMPLING_METHOD, UniformUserNegati
 from data.bundle import (
     EmbeddingBundle,
     RANK_TRANSFORMER_ENCODER_METHOD,
-    SINGLE_TOKEN_RANK_TRANSFORMER_METHOD,
-    RANK_TRANSFORMER_NO_SHADOW_USER_METHOD,
-    UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD,
     USER_REPR_CACHE_SCHEMA_VERSION,
     UserReprCache,
     load_bundle,
@@ -40,7 +37,7 @@ from data.bundle import (
 )
 from data.dataset import EdgeDataset
 from data.io import read_json, read_pairs_csv, read_topk_csv, write_json
-from models.rank_pooling import pool_fixed_rank_segments, pool_uniform_rank_segments
+from models.rank_pooling import pool_fixed_rank_segments
 from models.user_encoder import UserRepresentationEncoder
 from train.recommender_common import load_dataset_bundle
 from train.target_graph import sha256_file
@@ -57,7 +54,7 @@ from utils.seed import set_seed
 
 
 ENCODER_TRAINING_STRATEGY = "uniform_cached_negative_infonce_v1"
-RANK_WEIGHTINGS = {"log", "uniform"}
+RANK_WEIGHTINGS = {"log"}
 
 
 def build_ranked_item_tensors(
@@ -105,7 +102,7 @@ def precompute_rank_tokens(
         num_rank_segments: 固定排名段数。
         batch_size: 单次池化的用户数。
         device: 执行查表和池化的设备。
-        rank_weighting: ``log`` 正式权重或 ``uniform`` 消融权重。
+        rank_weighting: 仅接受正式的 ``log`` 权重。
 
     Returns:
         CPU 上的排名 token ``[U,S,D]`` 与有效段 mask ``[U,S]``。
@@ -116,9 +113,7 @@ def precompute_rank_tokens(
         raise ValueError(
             f"Unsupported rank weighting {rank_weighting!r}; expected one of {sorted(RANK_WEIGHTINGS)}"
         )
-    pooling_fn = (
-        pool_fixed_rank_segments if rank_weighting == "log" else pool_uniform_rank_segments
-    )
+    pooling_fn = pool_fixed_rank_segments
     token_batches: list[torch.Tensor] = []
     mask_batches: list[torch.Tensor] = []
     # 2. 分批查表和池化，避免一次把全部 ``[U,K,D]`` 张量放入显存。
@@ -310,6 +305,9 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
+    # 四项消融均复用或确定性生成表示；此入口只训练完整编码器。
+    if config.get("ablation", {}).get("name") is not None:
+        raise ValueError("Use the retained ablation entry instead of training an ablation encoder")
     set_seed(config["seed"])
     data_dir = get_data_dir(config, args.artifact_dir)
     source_root = config.get("ablation", {}).get("source_experiment_root")
@@ -334,26 +332,12 @@ def main() -> None:
             f"Unsupported encoder.rank_weighting={rank_weighting!r}; "
             f"expected one of {sorted(RANK_WEIGHTINGS)}"
         )
-    encoder_method = (
-        RANK_TRANSFORMER_ENCODER_METHOD
-        if rank_weighting == "log"
-        else UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD
-    )
-    ablation_name = config.get("ablation", {}).get("name")
-    include_shadow_user = ablation_name != "no_shadow_user"
-    if not include_shadow_user:
-        encoder_method = RANK_TRANSFORMER_NO_SHADOW_USER_METHOD
-    # 单 token 消融用原对数折扣聚合整榜，仍通过原残差 Transformer。
-    single_token = ablation_name == "no_rank_segments"
-    if single_token:
-        if rank_weighting != "log":
-            raise ValueError("no_rank_segments requires the original log-rank weighting")
-        encoder_method = SINGLE_TOKEN_RANK_TRANSFORMER_METHOD
+    encoder_method = RANK_TRANSFORMER_ENCODER_METHOD
     training_strategy = ENCODER_TRAINING_STRATEGY
     negative_sampling_method = UNIFORM_NEGATIVE_SAMPLING_METHOD
     num_segments = int(encoder_cfg["num_rank_segments"])
     topk_length = int(config["target"]["topk"])
-    expected_segments = 1 if single_token else 5
+    expected_segments = 5
     if num_segments != expected_segments:
         raise ValueError(f"This encoder requires num_rank_segments={expected_segments}")
     if topk_length < num_segments or topk_length % num_segments != 0:
@@ -372,12 +356,10 @@ def main() -> None:
         config, Path(stage2_dir), topk_path, Path(split_dir) / "observed_edges.csv",
     )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    shadow_users = None
-    if include_shadow_user:
-        shadow_users = torch.load(Path(stage2_dir) / "user_embeddings.pt", map_location="cpu").float()
-        if tuple(shadow_users.shape) != (dataset_bundle.num_users, embedding_dim):
-            raise ValueError("Shadow user embedding shape does not match dataset/config")
-        shadow_users = shadow_users.to(device)
+    shadow_users = torch.load(Path(stage2_dir) / "user_embeddings.pt", map_location="cpu").float()
+    if tuple(shadow_users.shape) != (dataset_bundle.num_users, embedding_dim):
+        raise ValueError("Shadow user embedding shape does not match dataset/config")
+    shadow_users = shadow_users.to(device)
     shadow_items = torch.load(Path(stage2_dir) / "item_embeddings.pt", map_location="cpu").float()
     if tuple(shadow_items.shape) != (dataset_bundle.num_items, embedding_dim):
         raise ValueError("Shadow item embedding shape does not match dataset/config")
@@ -416,7 +398,6 @@ def main() -> None:
         dropout=float(encoder_cfg["dropout"]),
         num_rank_segments=num_segments,
         residual_scale=float(encoder_cfg["residual_scale"]),
-        include_shadow_user=include_shadow_user,
     ).to(device)
     optimizer = torch.optim.Adam(encoder.parameters(), lr=float(encoder_cfg["lr"]))
     settings = AucEarlyStoppingSettings.from_mapping(encoder_cfg.get("early_stopping"))

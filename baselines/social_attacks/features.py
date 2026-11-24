@@ -41,24 +41,19 @@ def build_inputs(method: str, social_user: torch.Tensor, social_item: torch.Tens
         raise ValueError("Published Top-K contains an out-of-range item")
     if k > 1 and bool((items.sort(1).values.diff(dim=1) == 0).any()):
         raise ValueError("Published Top-K contains duplicate items")
-    if method == "en_miars":
-        # 与作者一致等权平均，不能误用 Ours 的排名权重或 SMIA 的双分支物品均值。
-        means = torch.cat([social_item[chunk].mean(1) for chunk in items.split(256)])
-        return {"mean_embeddings": means}
     return {"topk_items": items, "social_user_embeddings": social_user,
             "social_item_embeddings": social_item}
 
 
 class SocialPairFeatures(nn.Module):
-    """在设备上按批次构造 2d / 8K 特征，所有缓存均为无梯度 buffer。"""
+    """在设备上按批次构造 8K 特征，所有缓存均为无梯度 buffer。"""
 
     def __init__(self, method: str, inputs: dict[str, torch.Tensor]) -> None:
         super().__init__()
         if method not in METHODS:
             raise ValueError(f"Unknown social attack: {method}")
         self.method = method
-        expected = ({"mean_embeddings"} if method == "en_miars" else
-                    {"topk_items", "social_user_embeddings", "social_item_embeddings"})
+        expected = {"topk_items", "social_user_embeddings", "social_item_embeddings"}
         if set(inputs) != expected:
             raise ValueError("Feature input fields do not match the selected method")
         for key, value in inputs.items():
@@ -70,19 +65,15 @@ class SocialPairFeatures(nn.Module):
             elif value.dtype != torch.float32 or not bool(torch.isfinite(value).all()):
                 raise ValueError("Embedding caches must be finite float32 tensors")
             self.register_buffer(key, value.detach().clone(), persistent=False)
-        if method == "en_miars":
-            self.num_users = len(self.mean_embeddings)
-            self.input_dim = 2 * self.mean_embeddings.shape[1]
-        else:
-            if (len(self.topk_items) != len(self.social_user_embeddings)
-                    or self.social_user_embeddings.shape[1] != self.social_item_embeddings.shape[1]):
-                raise ValueError("Social user/item representations and Top-K do not align")
-            if bool(((self.topk_items < 0) | (self.topk_items >= len(self.social_item_embeddings))).any()):
-                raise ValueError("Cached Top-K contains an out-of-range item")
-            if self.topk_items.shape[1] > 1 and bool((self.topk_items.sort(1).values.diff(dim=1) == 0).any()):
-                raise ValueError("Cached Top-K contains duplicate items")
-            self.num_users = len(self.topk_items)
-            self.input_dim = 8 * self.topk_items.shape[1]
+        if (len(self.topk_items) != len(self.social_user_embeddings)
+                or self.social_user_embeddings.shape[1] != self.social_item_embeddings.shape[1]):
+            raise ValueError("Social user/item representations and Top-K do not align")
+        if bool(((self.topk_items < 0) | (self.topk_items >= len(self.social_item_embeddings))).any()):
+            raise ValueError("Cached Top-K contains an out-of-range item")
+        if self.topk_items.shape[1] > 1 and bool((self.topk_items.sort(1).values.diff(dim=1) == 0).any()):
+            raise ValueError("Cached Top-K contains duplicate items")
+        self.num_users = len(self.topk_items)
+        self.input_dim = 8 * self.topk_items.shape[1]
 
     def _direction(self, source: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """每类距离完整保留 K 个位置，再按 L1、L2、余弦、BC 的次序拼接。"""
@@ -104,10 +95,7 @@ class SocialPairFeatures(nn.Module):
 
         pairs = canonical_pairs(pairs, self.num_users)
         left, right = pairs[:, 0], pairs[:, 1]
-        if self.method == "en_miars":
-            result = torch.cat((self.mean_embeddings[left], self.mean_embeddings[right]), -1)
-        else:
-            result = torch.cat((self._direction(left, right), self._direction(right, left)), -1)
+        result = torch.cat((self._direction(left, right), self._direction(right, left)), -1)
         if not bool(torch.isfinite(result).all()):
             raise ValueError("Social baseline features contain non-finite values")
         return result

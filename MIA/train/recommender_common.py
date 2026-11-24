@@ -238,11 +238,10 @@ def train_recommender(
         ValueError: 骨干、防御或 resume 检查点与当前配置不兼容。
     """
 
-    # SAL 保留专用训练器；轻量 baseline 复用下方标准循环，影子训练不加防御。
+    # SAL 使用专用训练器；其余条件和影子阶段使用原标准循环。
     target_defense = is_target_defense_enabled(config, stage_cfg_key)
     defense_mode = get_defense_mode(config)
-    baseline_active = target_defense and defense_mode in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"}
-    if target_defense and not baseline_active:
+    if target_defense:
         backbone_name = get_stage_backbone_name(config, stage_cfg_key)
         model = create_recommender_model(
             config=config,
@@ -265,13 +264,6 @@ def train_recommender(
         )
         return trainer.train()
 
-    if baseline_active:
-        from train.target_graph import load_target_social_graph
-
-        graph = load_target_social_graph(config, dataset_bundle)
-        if social_edges != graph.edges:
-            raise ValueError("Training graph differs from the frozen baseline graph")
-        config["target"].update(graph.metadata())
 
     # 2. 创建标准推荐器、优化器以及可恢复检查点。
     stage_cfg = config[stage_cfg_key]
@@ -288,31 +280,6 @@ def train_recommender(
     backbone_name = get_stage_backbone_name(config, stage_cfg_key)
     model = create_recommender_model(config, dataset_bundle, device, stage_cfg_key)
     optimizer = torch.optim.Adam(model.parameters(), lr=stage_cfg["lr"])
-    regularizer = None
-    regularizer_weight = 0.0
-    alignment_regularizer = None
-    alignment_history = []
-    if baseline_active and defense_mode == "nonfriend_mean":
-        from defend.nonfriend_mean import NonfriendMeanRegularizer, load_samples
-
-        samples, _ = load_samples(config, dataset_bundle, Path(output_dir) / "nonfriend_mean")
-        regularizer = NonfriendMeanRegularizer(samples).to(device)
-        regularizer_weight = float(config["defense"].get("lambda_nonfriend", 0.1))
-        _log_training_message(logger, f"[nonfriend_mean] weight={regularizer_weight} "
-                              f"applicable_users={int(regularizer.applicable.sum())} gradients=both_sides")
-    if baseline_active and defense_mode == "similar_nonfriend":
-        from defend.similar_nonfriend import SimilarNonfriendRegularizer, load_neighbors
-
-        neighbors, _ = load_neighbors(config, dataset_bundle, Path(output_dir) / "similar_nonfriend")
-        cfg = config["defense"]
-        alignment_regularizer = SimilarNonfriendRegularizer(neighbors, int(config["seed"]), cfg.get("warmup_epochs", 5))
-        regularizer_weight = float(cfg.get("lambda_sim", 0.1))
-        alignment_diagnostics = Path(output_dir) / "similar_nonfriend/training_diagnostics.json"
-        if resume and alignment_diagnostics.is_file():
-            alignment_history = read_json(alignment_diagnostics)["epochs"]
-        _log_training_message(logger, f"[similar_nonfriend] weight={regularizer_weight} "
-                              f"warmup_epochs={alignment_regularizer.warmup_epochs} "
-                              f"applicable_users={int((alignment_regularizer.counts > 0).sum())} gradients=both_sides")
     start_epoch = 0
     resume_checkpoint = None
 
@@ -320,10 +287,8 @@ def train_recommender(
     if resume and Path(checkpoint_path).exists():
         checkpoint = load_checkpoint(checkpoint_path, map_location=str(device))
         # 即使绕过统一入口直接续跑，也不能把其他图、采样或权重的模型混入。
-        if baseline_active or checkpoint.get("target_defense_contract") is not None:
-            expected_contract = stage_cfg.get("target_defense_contract") if baseline_active else None
-            if checkpoint.get("target_defense_contract") != expected_contract:
-                raise ValueError("Target baseline checkpoint/configuration mismatch")
+        if checkpoint.get("target_defense_contract") is not None:
+            raise ValueError("Target checkpoint has an unsupported training-defense contract")
         validate_recommender_checkpoint(
             checkpoint,
             backbone_name,
@@ -375,11 +340,6 @@ def train_recommender(
     for epoch in range(start_epoch, end_epoch):
         rng.shuffle(interactions)
         epoch_loss = 0.0
-        epoch_rec_loss = 0.0
-        epoch_nonfriend_loss = 0.0
-        epoch_alignment_loss = 0.0
-        alignment_pairs = 0
-        alignment_batches = 0
         num_batches = 0
         model.train()
         batch_offsets = range(0, len(interactions), batch_size)
@@ -413,24 +373,6 @@ def train_recommender(
                 neg_item_ids=torch.tensor(neg_item_ids, dtype=torch.long, device=device),
                 sample_weights=torch.tensor(sample_weights, dtype=torch.float32, device=device),
             )
-            if regularizer is not None:
-                epoch_rec_loss += float(loss.item())
-                # 权重为零时不增加运算或梯度路径，严格保留 No Defense 的数值更新。
-                if regularizer_weight > 0.0:
-                    nonfriend_loss = regularizer(embedding_state["user_repr"])
-                    epoch_nonfriend_loss += float(nonfriend_loss.item())
-                    loss = loss + regularizer_weight * nonfriend_loss
-            if alignment_regularizer is not None:
-                epoch_rec_loss += float(loss.item())
-                # 使用从1开始的绝对轮次：第5轮仍关闭，第6轮开始独立随机配对。
-                alignment_loss, pair_count = alignment_regularizer(
-                    embedding_state["user_repr"], user_ids, epoch=epoch + 1,
-                    batch_index=offset // batch_size, weight=regularizer_weight)
-                if alignment_loss is not None:
-                    epoch_alignment_loss += float(alignment_loss.item())
-                    alignment_pairs += pair_count
-                    alignment_batches += 1
-                    loss = loss + regularizer_weight * alignment_loss
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -483,7 +425,7 @@ def train_recommender(
             "optimizer_state": optimizer.state_dict(),
             "backbone": backbone_name,
             "model_implementation": getattr(model, "implementation", None),
-            "defense_enabled": baseline_active,
+            "defense_enabled": False,
             "config": config,
             "source_topk_sha256": str(stage_cfg.get("source_topk_sha256", "")),
         }
@@ -510,7 +452,7 @@ def train_recommender(
             "stage": stage_cfg_key,
             "backbone": backbone_name,
             "model_implementation": getattr(model, "implementation", None),
-            "defense_enabled": baseline_active,
+            "defense_enabled": False,
             "epoch": epoch,
             "average_loss": average_loss,
             "source_topk_sha256": str(stage_cfg.get("source_topk_sha256", "")),
@@ -530,27 +472,6 @@ def train_recommender(
             metadata_payload["validation_improved"] = validation_improved
         if early_stopping is not None:
             metadata_payload.update(early_stopping.metadata_payload())
-        if regularizer is not None:
-            # 单独记录原推荐损失和未加权的正则损失，避免只看总损失误判强度。
-            metadata_payload["nonfriend_mean"] = dict(
-                recommendation_loss=epoch_rec_loss / max(1, num_batches),
-                regularizer_loss=epoch_nonfriend_loss / max(1, num_batches),
-                regularizer_computed=regularizer_weight > 0.0,
-                weight=regularizer_weight, gradients="both_sides", representation="final_fused")
-            _log_training_message(logger, f"[nonfriend_mean] {metadata_payload['nonfriend_mean']}")
-        if alignment_regularizer is not None:
-            # 单独保存逐轮诊断，不给固定12列汇总增加字段，也不覆盖历史实验。
-            diagnostic = dict(epoch=epoch + 1, recommendation_loss=epoch_rec_loss / max(1, num_batches),
-                regularizer_loss=epoch_alignment_loss / max(1, num_batches),
-                enabled=regularizer_weight > 0 and epoch + 1 > alignment_regularizer.warmup_epochs,
-                regularizer_computed=alignment_batches > 0, effective_pairs=alignment_pairs,
-                regularized_batches=alignment_batches, weight=regularizer_weight,
-                warmup_epochs=alignment_regularizer.warmup_epochs, gradients="both_sides", representation="final_fused")
-            metadata_payload["similar_nonfriend"] = diagnostic
-            alignment_history = [entry for entry in alignment_history if entry["epoch"] < epoch + 1]
-            alignment_history.append(diagnostic)
-            write_json(alignment_diagnostics, {"epochs": alignment_history})
-            _log_training_message(logger, f"[similar_nonfriend] {diagnostic}")
         write_json(
             metadata_path,
             metadata_payload,
@@ -650,10 +571,7 @@ def load_recommender_for_inference(
     backbone_name = get_stage_backbone_name(config, stage_cfg_key)
     model = create_recommender_model(config, dataset_bundle, device, stage_cfg_key)
     checkpoint = load_checkpoint(checkpoint_path, map_location=str(device))
-    if stage_cfg_key == "target" and (
-        get_defense_mode(config) in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"}
-        or checkpoint.get("target_defense_contract") is not None
-    ):
+    if stage_cfg_key == "target" and checkpoint.get("target_defense_contract") is not None:
         # 直接调用推理接口同样校验防御身份；不依赖调用者是否已做阶段审计。
         from train.target_graph import load_target_social_graph, validate_target_checkpoint_graph
 
@@ -661,7 +579,7 @@ def load_recommender_for_inference(
         validate_target_checkpoint_graph(checkpoint_path, graph)
         if social_edges != graph.edges:
             raise ValueError("Inference graph differs from the baseline training graph")
-    # 骨干与实现沿用公共检查器；新 baseline 的图及损失身份已在上方单独校验。
+    # 骨干、实现和目标训练身份继续通过公共检查器校验。
     validate_recommender_checkpoint(
         checkpoint, backbone_name, get_recommender_implementation(config, backbone_name))
     # 3. 目标推荐器优先加载验证集最佳参数；无早停阶段回退到最后参数。

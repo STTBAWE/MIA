@@ -1,7 +1,7 @@
-"""Flickr/Yelp等文本格式数据集的统一预处理入口。
+"""Flickr、CiaoDVD、Gowalla 的文本格式预处理入口。
 
 支持一个或多个交互文件合并，随后复用公共清洗、连续ID映射和leave-one-out逻辑，
-输出与MATLAB数据集完全一致的标准产物接口。
+输出统一的数据清单、ID 映射和推荐交互划分。
 """
 
 from __future__ import annotations
@@ -40,10 +40,6 @@ from utils.logging import get_logger, log_config
 
 CIAODVD_PREPROCESSING = "ciaodvd_max_score_positive_v1"
 CIAODVD_MERGE_POLICY = "max_raw_score_per_user_item_v1"
-DOUBAN_MOVIE_PREPROCESSING = "douban_movie_max_score_positive_v1"
-DOUBAN_BOOK_PREPROCESSING = "douban_book_max_score_positive_v1"
-DELICIOUS_PREPROCESSING = "delicious_distinct_bookmarks_binary_v1"
-DELICIOUS_MERGE_POLICY = "distinct_user_bookmark_binary_v1"
 GOWALLA_PREPROCESSING = "gowalla_capri_distinct_checkins_binary_v1"
 GOWALLA_MERGE_POLICY = "distinct_user_location_binary_v1"
 
@@ -78,7 +74,7 @@ def _read_scored_interactions(
             scores[key] = max(scores.get(key, score), score)
     if not scores:
         raise ValueError(f"No {dataset_label} movie ratings were parsed from {path}.")
-    # 固定原始ID对顺序；评分同时作为原始过滤依据和推荐训练边权，沿用Ciao口径。
+    # 固定原始ID对顺序；评分同时作为原始过滤依据和推荐训练边权，保留显式评分口径。
     interactions = [(u, i, score, score) for (u, i), score in sorted(scores.items())]
     return interactions, {
         "preprocessing_version": preprocessing_version,
@@ -98,47 +94,10 @@ def _read_ciaodvd_interactions(path: str) -> tuple[list[InteractionRecord], dict
                                     preprocessing_version=CIAODVD_PREPROCESSING, dataset_label="CiaoDVD")
 
 
-def _read_douban_movie_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
-    """Douban-Movie为三列Tab/空格文本，第3列为原始电影评分。"""
-
-    return _read_scored_interactions(path, expected_columns=3, score_column=2, delimiter=None,
-                                    preprocessing_version=DOUBAN_MOVIE_PREPROCESSING, dataset_label="Douban-Movie")
 
 
-def _read_douban_book_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
-    """Douban-Book第三列为书籍评分，复用最高评分去重但使用独立缓存版本。"""
-
-    return _read_scored_interactions(path, expected_columns=3, score_column=2, delimiter=None,
-                                    preprocessing_version=DOUBAN_BOOK_PREPROCESSING, dataset_label="Douban-Book")
 
 
-def _read_delicious_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
-    """标签赋值按用户—网页去重；第三列为标签ID，不能当作评分或边权。"""
-
-    pairs: set[tuple[str, str]] = set()
-    source_rows = 0
-    with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if not reader.fieldnames or reader.fieldnames[:3] != ["userID", "bookmarkID", "tagID"]:
-            raise ValueError(f"Delicious requires the userID/bookmarkID/tagID header: {path}")
-        for row in reader:
-            try:
-                pair = (str(int(row["userID"])), str(int(row["bookmarkID"])))
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f"Invalid Delicious user/bookmark ID at {path}:{reader.line_num}") from exc
-            pairs.add(pair)
-            source_rows += 1
-    if not pairs:
-        raise ValueError(f"No Delicious bookmarks were parsed from {path}")
-    # 同一网页的多个标签只产生一条二值交互；固定顺序保证留一划分可复现。
-    return [(u, i, 1.0, None) for u, i in sorted(pairs)], {
-        "preprocessing_version": DELICIOUS_PREPROCESSING,
-        "source_assignment_rows": source_rows,
-        "unique_user_item_pairs": len(pairs),
-        "duplicate_rows_removed": source_rows - len(pairs),
-        "deduplication_policy": DELICIOUS_MERGE_POLICY,
-        "interaction_weight_mode": "binary",
-    }
 
 
 def _read_gowalla_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
@@ -252,7 +211,7 @@ def _apply_flickr_cleaning(
         raw_interactions=raw_interactions,
         raw_edges=raw_edges,
         config=config,
-        dataset_supports_raw_score_filter=config["dataset"]["name"] in {"ciaodvd", "douban_movie", "douban_book"},
+        dataset_supports_raw_score_filter=config["dataset"]["name"] == "ciaodvd",
     )
 
 
@@ -274,27 +233,15 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
     raw_cfg = config["raw_dataset"]
     interaction_paths = _interaction_paths(raw_cfg)
     dataset_name = config["dataset"]["name"]
-    # 读取格式相同的Movie/Book仍分别绑定版本，不能因文件名相同而复用其他数据缓存。
-    scored_versions = {"ciaodvd": CIAODVD_PREPROCESSING, "douban_movie": DOUBAN_MOVIE_PREPROCESSING,
-                       "douban_book": DOUBAN_BOOK_PREPROCESSING}
-    scored_readers = {"ciaodvd": _read_ciaodvd_interactions, "douban_movie": _read_douban_movie_interactions,
-                      "douban_book": _read_douban_book_interactions}
-    if dataset_name in scored_versions and (
+    if dataset_name not in {"flickr", "ciaodvd", "gowalla"}:
+        raise ValueError(f"Unsupported dataset: {dataset_name}")
+    if dataset_name == "ciaodvd" and (
         len(interaction_paths) != 1
-        or raw_cfg.get("preprocessing_version") != scored_versions[dataset_name]
+        or raw_cfg.get("preprocessing_version") != CIAODVD_PREPROCESSING
         or raw_cfg.get("interaction_merge_policy") != CIAODVD_MERGE_POLICY
         or raw_cfg.get("interaction_weight_mode") != "raw"
     ):
-        raise ValueError(f"{dataset_name} requires the versioned single-file maximum-score preprocessing protocol")
-    # 独立契约防止误走通用三列读取器，将标签ID当作权重或重复计算标签赋值。
-    if dataset_name == "delicious" and (
-        len(interaction_paths) != 1
-        or raw_cfg.get("preprocessing_version") != DELICIOUS_PREPROCESSING
-        or raw_cfg.get("interaction_merge_policy") != DELICIOUS_MERGE_POLICY
-        or raw_cfg.get("interaction_weight_mode") != "binary"
-        or config.get("preprocessing", {}).get("min_raw_interaction_score") is not None
-    ):
-        raise ValueError("Delicious requires versioned binary distinct bookmarks without rating filtering")
+        raise ValueError("ciaodvd requires the versioned single-file maximum-score preprocessing protocol")
     # 单独绑定CAPRI三列签到格式，禁止误用SNAP原始五列或把时间戳作为训练权重。
     if dataset_name == "gowalla" and (
         len(interaction_paths) != 1
@@ -308,17 +255,14 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
     source_interaction_counts: dict[str, int] = {}
     parsing_stats: dict = {}
     for interaction_path in interaction_paths:
-        if dataset_name == "delicious":
-            source_interactions, parsing_stats = _read_delicious_interactions(interaction_path)
-            source_interaction_counts[interaction_path] = parsing_stats["source_assignment_rows"]
-        elif dataset_name == "gowalla":
+        if dataset_name == "gowalla":
             source_interactions, parsing_stats = _read_gowalla_interactions(interaction_path)
             source_interaction_counts[interaction_path] = parsing_stats["source_checkin_rows"]
-        elif dataset_name in scored_readers:
-            source_interactions, parsing_stats = scored_readers[dataset_name](interaction_path)
+        elif dataset_name == "ciaodvd":
+            source_interactions, parsing_stats = _read_ciaodvd_interactions(interaction_path)
             source_interaction_counts[interaction_path] = parsing_stats["source_rating_rows"]
         else:
-            # 旧文本数据仍按原列号、原权重和原顺序读取，不引入去重或评分阈值。
+            # Flickr 仍按原列号、原权重和原顺序读取。
             source_interactions = _read_raw_interactions(interaction_path)
             source_interaction_counts[interaction_path] = len(source_interactions)
         raw_interactions.extend(source_interactions)

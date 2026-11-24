@@ -79,35 +79,3 @@ def pool_fixed_rank_segments(
     )
     pooled = pooled * segment_mask.unsqueeze(-1).to(pooled.dtype)
     return pooled, segment_mask
-
-
-def pool_uniform_rank_segments(
-    ranked_item_embeddings: torch.Tensor,
-    item_mask: torch.Tensor,
-    *,
-    num_segments: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """用等权平均池化相同排名区间，仅改变段内权重以支持消融。"""
-    if ranked_item_embeddings.ndim != 3:
-        raise ValueError("ranked_item_embeddings must have shape [B, K, D]")
-    batch_size, sequence_length, embedding_dim = ranked_item_embeddings.shape
-    if item_mask.shape != (batch_size, sequence_length):
-        raise ValueError("item_mask must have shape [B, K]")
-    if num_segments <= 0:
-        raise ValueError("num_segments must be positive")
-    if sequence_length <= 0 or sequence_length % num_segments != 0:
-        raise ValueError("sequence length must be positive and divisible by num_segments")
-
-    segment_width = sequence_length // num_segments
-    valid = item_mask.to(dtype=ranked_item_embeddings.dtype).unsqueeze(-1)
-    weighted = (ranked_item_embeddings * valid).reshape(
-        batch_size, num_segments, segment_width, embedding_dim
-    )
-    segment_weights = valid.reshape(batch_size, num_segments, segment_width, 1)
-    denominator = segment_weights.sum(dim=2)
-    segment_mask = denominator.squeeze(-1) > 0
-    pooled = weighted.sum(dim=2) / denominator.clamp_min(
-        torch.finfo(ranked_item_embeddings.dtype).eps
-    )
-    pooled = pooled * segment_mask.unsqueeze(-1).to(pooled.dtype)
-    return pooled, segment_mask

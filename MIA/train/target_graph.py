@@ -1,6 +1,6 @@
 """目标推荐器私有社交图的唯一加载与审计入口。
 
-默认目标使用完整私有图；Jaccard baseline 显式使用由训练历史重构的图。
+保留的目标条件均使用完整私有图。
 真实私有图和 observed 子图不被修改。本模块集中绑定实际训练图与防御契约，
 确保训练、Top-K 发布和推荐评价始终使用同一套语义。
 """
@@ -71,11 +71,9 @@ def load_target_social_graph(config: dict, dataset_bundle: DatasetBundle, *, pre
 
     mode = config.get("defense", {}).get("mode", "nodef")
     protocol = str(config.get("target", {}).get("social_graph_protocol", ""))
+    if mode not in {"nodef", "sal", "item_replacement"}:
+        raise ValueError(f"Unsupported defense: {mode}")
     expected = TARGET_SOCIAL_GRAPH_PROTOCOL
-    if mode == "jaccard_graph":
-        from defend.jaccard_graph import GRAPH_PROTOCOL
-
-        expected = GRAPH_PROTOCOL
     if protocol != expected:
         raise ValueError(
             "Target recommender uses an incompatible social-graph protocol: "
@@ -84,33 +82,11 @@ def load_target_social_graph(config: dict, dataset_bundle: DatasetBundle, *, pre
     path = Path(dataset_bundle.social_edges_path)
     if not path.is_file():
         raise FileNotFoundError(f"Prepared private social graph not found: {path}")
-    contract = None
-    if mode in {"jaccard_graph", "nonfriend_mean", "similar_nonfriend"}:
-        # 新 baseline 必须训练自己的目标；禁止从 No Defense 偷换成熟权重。
-        if config.get("experiment", {}).get("target_source_dir"):
-            raise ValueError("Training baselines cannot use a frozen target source")
-        directory = Path(config["experiment"]["output_dir"]) / "common/stage1_target" / mode
-        if mode == "jaccard_graph":
-            from defend.jaccard_graph import load_graph
-
-            path, edges, contract = load_graph(config, dataset_bundle, directory, prepare=prepare)
-            contract["training_seed"] = int(config["seed"])
-            return TargetSocialGraph(path, edges, sha256_file(path), protocol, contract)
-        if mode == "similar_nonfriend":
-            from defend.similar_nonfriend import load_neighbors
-
-            # 相似集合只服务训练正则；实际传播仍使用完整真实社交图。
-            _, contract = load_neighbors(config, dataset_bundle, directory, prepare=prepare)
-        else:
-            from defend.nonfriend_mean import load_samples
-
-            _, contract = load_samples(config, dataset_bundle, directory, prepare=prepare)
-        contract["training_seed"] = int(config["seed"])
     return TargetSocialGraph(
         path=path,
         edges=read_social_edges_csv(path),
         sha256=sha256_file(path),
-        defense_contract=contract,
+        defense_contract=None,
     )
 
 
@@ -124,7 +100,7 @@ def validate_target_checkpoint_graph(checkpoint_path: str | Path, graph: TargetS
         for key, value in expected.items()
         if checkpoint.get(key) != value
     }
-    # 非朋友 baseline 与 No Defense 的 UU 图相同，仍必须拒绝损失身份互换。
+    # 相同 UU 图也不能混用带其他训练损失身份的旧检查点。
     if checkpoint.get("target_defense_contract") != graph.defense_contract:
         mismatched["target_defense_contract"] = (checkpoint.get("target_defense_contract"), graph.defense_contract)
     if mismatched:

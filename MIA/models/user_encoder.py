@@ -25,8 +25,6 @@ class UserRepresentationEncoder(nn.Module):
         dropout: float,
         num_rank_segments: int,
         residual_scale: float,
-        *,
-        include_shadow_user: bool = True,
     ) -> None:
         """创建排名Transformer并计算最终拼接维度。"""
 
@@ -35,8 +33,7 @@ class UserRepresentationEncoder(nn.Module):
             raise ValueError("embedding_dim and num_rank_segments must be positive")
         self.embedding_dim = int(embedding_dim)
         self.num_rank_segments = int(num_rank_segments)
-        self.include_shadow_user = include_shadow_user
-        self.representation_dim = self.embedding_dim * (self.num_rank_segments + int(include_shadow_user))
+        self.representation_dim = self.embedding_dim * (self.num_rank_segments + 1)
         self.rank_transformer = ResidualRankTransformerEncoder(
             embedding_dim=embedding_dim,
             num_layers=num_layers,
@@ -61,7 +58,7 @@ class UserRepresentationEncoder(nn.Module):
 
     def encode_with_tokens(
         self,
-        shadow_user_embeddings: torch.Tensor | None,
+        shadow_user_embeddings: torch.Tensor,
         rank_tokens: torch.Tensor,
         rank_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -70,21 +67,19 @@ class UserRepresentationEncoder(nn.Module):
         影子用户和预计算排名token由调用方detach，梯度只更新本编码器的Transformer。
         """
 
-        if self.include_shadow_user and (
+        if (
             shadow_user_embeddings is None
             or shadow_user_embeddings.shape != (rank_tokens.shape[0], self.embedding_dim)
         ):
             raise ValueError("shadow user embeddings and rank tokens are incompatible")
         contextual_tokens = self.encode_rank_tokens(rank_tokens, rank_mask)
         user_repr = contextual_tokens.flatten(start_dim=1)
-        # 消融时直接输出五段表示，InfoNCE 和分类器使用同一表示。
-        if self.include_shadow_user:
-            user_repr = torch.cat([shadow_user_embeddings, user_repr], dim=-1)
+        user_repr = torch.cat([shadow_user_embeddings, user_repr], dim=-1)
         return user_repr, contextual_tokens
 
     def forward(
         self,
-        shadow_user_embeddings: torch.Tensor | None,
+        shadow_user_embeddings: torch.Tensor,
         rank_tokens: torch.Tensor,
         rank_mask: torch.Tensor,
     ) -> torch.Tensor:

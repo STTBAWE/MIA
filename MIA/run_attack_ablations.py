@@ -29,10 +29,7 @@ if str(MIA_ROOT) not in sys.path:
 from data.bundle import (
     FIXED_RANK_NO_TRANSFORMER_METHOD,
     RANK_TRANSFORMER_ENCODER_METHOD,
-    RANK_TRANSFORMER_NO_SHADOW_USER_METHOD,
     SHADOW_USER_ONLY_METHOD,
-    SINGLE_TOKEN_RANK_TRANSFORMER_METHOD,
-    UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD,
     USER_REPR_CACHE_SCHEMA_VERSION,
     UserReprCache,
     load_bundle,
@@ -55,23 +52,14 @@ from utils.metrics import F1_THRESHOLD_SELECTION_PROTOCOL
 from train.ours_shadow import audit_shadow
 
 
-ABLATIONS = (
-    "no_neighbor_aug",
-    "no_residual_transformer",
-    "shadow_user_only",
-    "no_shadow_user",
-)
+ABLATIONS = ("no_neighbor_aug", "neighbor_only", "shadow_user_only", "no_residual_transformer")
 ABLATION_METHODS = {
     "no_neighbor_aug": RANK_TRANSFORMER_ENCODER_METHOD,
     "no_residual_transformer": FIXED_RANK_NO_TRANSFORMER_METHOD,
     "shadow_user_only": SHADOW_USER_ONLY_METHOD,
-    "no_shadow_user": RANK_TRANSFORMER_NO_SHADOW_USER_METHOD,
-    "uniform_rank_weight": UNIFORM_RANK_TRANSFORMER_ENCODER_METHOD,
-    "no_rank_segments": SINGLE_TOKEN_RANK_TRANSFORMER_METHOD,
     "neighbor_only": RANK_TRANSFORMER_ENCODER_METHOD,
 }
-# 单 token 消融复用池化和 InfoNCE 训练，邻居独立消融直接复用完整编码器。
-TRAIN_ENCODER_ABLATIONS = {"no_shadow_user", "uniform_rank_weight", "no_rank_segments"}
+# 两项配对特征消融直接复用完整编码器，表示消融使用确定性缓存。
 REUSE_ENCODER_ABLATIONS = {"no_neighbor_aug", "neighbor_only"}
 
 
@@ -85,9 +73,6 @@ FEATURE_MODES = {
     "no_neighbor_aug": "legacy",
     "no_residual_transformer": "neighbor_aug",
     "shadow_user_only": "neighbor_aug",
-    "no_shadow_user": "neighbor_aug",
-    "uniform_rank_weight": "neighbor_aug",
-    "no_rank_segments": "neighbor_aug",
     "neighbor_only": "neighbor_only",
 }
 SUMMARY_FIELDS = [
@@ -136,7 +121,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=["design"])
     parser.add_argument("--defenses", nargs="+", choices=DEFENSES, default=["nodef"])
     parser.add_argument("--seeds", nargs="+", type=int, required=True)
-    # 默认保留原四项；补充消融与等权池化对照通过参数单独选择。
+    # 默认仅运行论文确定的四项消融。
     parser.add_argument("--ablations", nargs="+", choices=tuple(ABLATION_METHODS), default=list(ABLATIONS))
     parser.add_argument("--python", default=sys.executable or "python")
     parser.add_argument("--output_root", default="outputs")
@@ -185,7 +170,7 @@ def validate_source_paths(config: dict[str, Any], source_root: Path, ablation: s
     }
     if ablation in REUSE_ENCODER_ABLATIONS:
         required[source_root / "stage3_encoder" / "user_repr_cache.json"] = "formal Stage 3 cache"
-    if ablation in TRAIN_ENCODER_ABLATIONS or ablation == "no_residual_transformer":
+    if ablation == "no_residual_transformer":
         required[_target_topk_dir(source_root) / "topk_target.csv"] = "target Top-K"
         required[source_root / "stage2_shadow" / "item_embeddings.pt"] = "shadow item embeddings"
     for path, description in required.items():
@@ -694,11 +679,7 @@ def main() -> None:
                             }
                         )
                         config["attack"]["feature_mode"] = FEATURE_MODES[ablation]
-                        config["encoder"]["rank_weighting"] = (
-                            "uniform" if ablation == "uniform_rank_weight" else "log"
-                        )
-                        if ablation == "no_rank_segments":
-                            config["encoder"]["num_rank_segments"] = 1
+                        config["encoder"]["rank_weighting"] = "log"
                         config["ablation"] = {
                             "name": ablation,
                             "encoder_method": ABLATION_METHODS[ablation],
@@ -737,19 +718,7 @@ def main() -> None:
                             variant_root.mkdir(parents=True, exist_ok=True)
                             config_path.write_text(dump_config_text(config), encoding="utf-8")
                             # 4.1 编码输入变化时重训 InfoNCE；仅删配对通道时复用表示。
-                            if ablation in TRAIN_ENCODER_ABLATIONS:
-                                run_step(
-                                    [
-                                        args.python,
-                                        "train/train_encoder_contrastive.py",
-                                        "--config",
-                                        str(config_path),
-                                        "--stage3_dir",
-                                        str(stage3_dir),
-                                    ],
-                                    variant_root / "logs" / "encoder.log",
-                                )
-                            elif ablation in REUSE_ENCODER_ABLATIONS:
+                            if ablation in REUSE_ENCODER_ABLATIONS:
                                 reuse_formal_stage3(source_root, stage3_dir, ablation)
                             elif ablation == "no_residual_transformer":
                                 build_no_transformer(config, source_root, stage3_dir)

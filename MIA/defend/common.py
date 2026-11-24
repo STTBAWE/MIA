@@ -8,7 +8,7 @@ from typing import Any
 def is_target_defense_enabled(config: dict, stage_cfg_key: str) -> bool:
     """判断当前防御是否改变 Stage 1 的目标训练。
 
-    SAL 使用专用训练器；图重构与非朋友正则仍复用标准循环。
+    SAL 使用专用训练器。
     item_replacement 关闭 target_training，影子阶段始终不施加目标防御。
     """
 
@@ -22,7 +22,10 @@ def is_target_defense_enabled(config: dict, stage_cfg_key: str) -> bool:
 def get_defense_mode(config: dict) -> str:
     """读取规范化防御模式名称。"""
 
-    return str(config.get("defense", {}).get("mode", "nodef")).lower()
+    mode = str(config.get("defense", {}).get("mode", "nodef")).lower()
+    if mode not in {"nodef", "sal", "item_replacement"}:
+        raise ValueError(f"Unsupported defense: {mode}")
+    return mode
 
 
 def file_sha256(path: str | Path) -> str:

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -36,7 +35,7 @@ SUMMARY_METRIC_FIELDS = SUMMARY_FIELDS[6:]
 DEFENSE_REAPPLIED_SAMPLED_DEFENSES = {"item_replacement"}
 EXCLUDED_LEGACY_UTILITY_DEFENSES: set[str] = set()
 # 新攻击沿用同一12列格式，分别读取自己的正式测试结果。
-ATTACK_NAMES = ("ours", "smia", "en_miars", "en_miner", "sr_miars")
+ATTACK_NAMES = ("ours", "smia", "en_miner")
 
 
 def canonical_defense_name(value: str) -> str:
@@ -168,18 +167,11 @@ def collect_standard_summary_rows(output_root: Path) -> list[dict[str, Any]]:
             continue
         rec_path = run_dir / "common" / "recommender_eval" / "recommender_metrics.json"
         config = load_config(str(config_path))
-        if not rec_path.is_file() and config["experiment"].get("sr_miars_source_run_dir"):
-            # 仅兼容已完成历史结果的展示，不恢复旧训练或引入跨运行模型复用。
-            exp = config["experiment"]
-            rec_path = Path(exp["sr_miars_source_run_dir"]) / "common/recommender_eval/recommender_metrics.json"
-            expected = exp.get("sr_miars_source_binding", {}).get("files_sha256", {}).get("recommendation")
-            if not expected or not rec_path.is_file() or hashlib.sha256(rec_path.read_bytes()).hexdigest() != expected:
-                continue
         if not rec_path.is_file():
             continue
-        # 新增训练期 baseline 也属于正式结果；重建汇总时不能漏掉它们。
+        # 仅收集当前保留的三种条件。
         if canonical_defense_name(config["experiment"]["defense_name"]) not in {
-            "nodef", "sal", "item_replacement", "jaccard_graph", "nonfriend_mean", "similar_nonfriend"
+            "nodef", "sal", "item_replacement"
         }:
             continue
         recommender_metrics = _read_json(rec_path)
