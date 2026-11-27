@@ -1,9 +1,3 @@
-"""Stage 3最终用户表示编码器。
-
-输入由冻结的64维影子用户embedding和五个64维排名段token组成。Transformer只更新
-五个token，随后直接拼接 ``[shadow_user; H1;...;H5]`` 得到384维表示；没有CLS、
-FusionMLP或跨部分压缩，因此各信息通道可被Stage 4直接使用。
-"""
 
 from __future__ import annotations
 
@@ -14,7 +8,6 @@ from models.transformer import ResidualRankTransformerEncoder
 
 
 class UserRepresentationEncoder(nn.Module):
-    """以“冻结影子用户表示+残差上下文化排名token”构造用户表示。"""
 
     def __init__(
         self,
@@ -26,7 +19,6 @@ class UserRepresentationEncoder(nn.Module):
         num_rank_segments: int,
         residual_scale: float,
     ) -> None:
-        """创建排名Transformer并计算最终拼接维度。"""
 
         super().__init__()
         if embedding_dim <= 0 or num_rank_segments <= 0:
@@ -48,7 +40,6 @@ class UserRepresentationEncoder(nn.Module):
         rank_tokens: torch.Tensor,
         rank_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """验证段数后，将排名token送入残差Transformer。"""
 
         if rank_tokens.shape[1] != self.num_rank_segments:
             raise ValueError(
@@ -62,10 +53,7 @@ class UserRepresentationEncoder(nn.Module):
         rank_tokens: torch.Tensor,
         rank_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """返回用户表示及五个上下文化token。
 
-        影子用户和预计算排名token由调用方detach，梯度只更新本编码器的Transformer。
-        """
 
         if (
             shadow_user_embeddings is None
@@ -83,7 +71,6 @@ class UserRepresentationEncoder(nn.Module):
         rank_tokens: torch.Tensor,
         rank_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """训练和缓存生成使用的标准前向接口，只返回最终用户表示。"""
 
         user_repr, _ = self.encode_with_tokens(
             shadow_user_embeddings,

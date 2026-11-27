@@ -1,9 +1,4 @@
-"""目标推荐器私有社交图的唯一加载与审计入口。
 
-保留的目标条件均使用完整私有图。
-真实私有图和 observed 子图不被修改。本模块集中绑定实际训练图与防御契约，
-确保训练、Top-K 发布和推荐评价始终使用同一套语义。
-"""
 
 from __future__ import annotations
 
@@ -13,6 +8,8 @@ from pathlib import Path
 
 from data.bundle import DatasetBundle
 from data.io import read_json, read_social_edges_csv, write_json
+from defend.common import SMIA_TRAINING_BASELINES
+from defend.training_baselines import IMPLEMENTATIONS, validate_config
 from utils.checkpoint import load_checkpoint, save_checkpoint
 
 
@@ -21,7 +18,6 @@ TARGET_SOCIAL_GRAPH_PROTOCOL = "full_private_social_v1"
 
 @dataclass(frozen=True, slots=True)
 class TargetSocialGraph:
-    """目标实际训练图及其可复现身份，真实图来源另在 baseline 契约中保留。"""
 
     path: Path
     edges: list[tuple[int, int]]
@@ -30,7 +26,6 @@ class TargetSocialGraph:
     defense_contract: dict | None = None
 
     def metadata(self) -> dict:
-        """返回可写入检查点、指标和manifest的目标图契约。"""
 
         result = {
             "target_social_graph_protocol": self.protocol,
@@ -54,24 +49,10 @@ def sha256_file(path: str | Path) -> str:
 
 
 def load_target_social_graph(config: dict, dataset_bundle: DatasetBundle, *, prepare: bool = False) -> TargetSocialGraph:
-    """加载实际训练图；只有 Stage 1 显式 prepare 时可创建 baseline 产物。
-
-    Args:
-        config: 完整解析配置，图协议必须与当前防御匹配。
-        dataset_bundle: 预处理产物清单，其中``social_edges_path``指向完整社交图。
-        prepare: 仅目标训练入口传 True；其余调用不得创建或覆盖 baseline 缓存。
-
-    Returns:
-        包含边、文件路径和SHA256的不可变目标图对象。
-
-    Raises:
-        ValueError: 配置试图让目标模型使用其他社交图协议。
-        FileNotFoundError: 完整社交图不存在。
-    """
 
     mode = config.get("defense", {}).get("mode", "nodef")
     protocol = str(config.get("target", {}).get("social_graph_protocol", ""))
-    if mode not in {"nodef", "sal", "item_replacement"}:
+    if mode not in {"nodef", "sal", "item_replacement", *SMIA_TRAINING_BASELINES}:
         raise ValueError(f"Unsupported defense: {mode}")
     expected = TARGET_SOCIAL_GRAPH_PROTOCOL
     if protocol != expected:
@@ -82,6 +63,21 @@ def load_target_social_graph(config: dict, dataset_bundle: DatasetBundle, *, pre
     path = Path(dataset_bundle.social_edges_path)
     if not path.is_file():
         raise FileNotFoundError(f"Prepared private social graph not found: {path}")
+    if mode in SMIA_TRAINING_BASELINES:
+        if config.get("experiment", {}).get("target_source_dir"):
+            raise ValueError("Training baselines cannot use a frozen target source")
+        params = validate_config(config)
+        graph_hash = sha256_file(path)
+        train_path = dataset_bundle.train_interactions_path or dataset_bundle.interactions_path
+        contract = {
+            "mode": mode,
+            "implementation": IMPLEMENTATIONS[mode],
+            "parameters": params,
+            "training_seed": int(config["seed"]),
+            "training_interactions_sha256": sha256_file(train_path),
+            "private_graph_sha256": graph_hash,
+        }
+        return TargetSocialGraph(path, read_social_edges_csv(path), graph_hash, protocol, contract)
     return TargetSocialGraph(
         path=path,
         edges=read_social_edges_csv(path),
@@ -91,7 +87,6 @@ def load_target_social_graph(config: dict, dataset_bundle: DatasetBundle, *, pre
 
 
 def validate_target_checkpoint_graph(checkpoint_path: str | Path, graph: TargetSocialGraph) -> None:
-    """确认检查点的实际训练图及防御损失身份与当前配置完全一致。"""
 
     checkpoint = load_checkpoint(str(checkpoint_path), map_location="cpu")
     expected = graph.metadata()
@@ -100,7 +95,6 @@ def validate_target_checkpoint_graph(checkpoint_path: str | Path, graph: TargetS
         for key, value in expected.items()
         if checkpoint.get(key) != value
     }
-    # 相同 UU 图也不能混用带其他训练损失身份的旧检查点。
     if checkpoint.get("target_defense_contract") != graph.defense_contract:
         mismatched["target_defense_contract"] = (checkpoint.get("target_defense_contract"), graph.defense_contract)
     if mismatched:
@@ -114,7 +108,6 @@ def validate_attacker_observed_graph(
     checkpoint_path: str | Path,
     attacker_observed_graph_sha256: str,
 ) -> None:
-    """确认目标检查点记录的攻击者可见子图与当前公共划分一致。"""
 
     checkpoint = load_checkpoint(str(checkpoint_path), map_location="cpu")
     if checkpoint.get("attacker_observed_graph_sha256") != attacker_observed_graph_sha256:
@@ -130,7 +123,6 @@ def annotate_target_artifacts(
     graph: TargetSocialGraph,
     attacker_observed_graph_sha256: str,
 ) -> None:
-    """把实际目标图及防御契约写入训练完成后的检查点和元数据。"""
 
     checkpoint = load_checkpoint(str(checkpoint_path), map_location="cpu")
     checkpoint.update(graph.metadata())

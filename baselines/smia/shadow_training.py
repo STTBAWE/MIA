@@ -1,8 +1,3 @@
-"""SMIA作者协议的影子数据、验证早停及来源审计。
-
-这里的验证对象是公开Top-K中的留出物品，不是目标推荐器的真实验证数据。
-作者每三轮重新验证，却每轮更新早停计数；本模块有意保留这一行为。
-"""
 
 from __future__ import annotations
 
@@ -22,7 +17,7 @@ SHADOW_TRAINING_PROTOCOL = "smia_author_shadow_early_stopping_v1"
 
 
 def shadow_settings(config: dict) -> EarlyStoppingSettings:
-    """解析SMIA独立配置，不继承目标推荐器或攻击分类器的早停参数。"""
+
 
     smia = config["attack_methods"]["smia"]
     cfg = smia.get("shadow_early_stopping")
@@ -43,7 +38,7 @@ def shadow_settings(config: dict) -> EarlyStoppingSettings:
 
 
 def shadow_contract(config: dict) -> dict[str, str]:
-    """从当前公开Top-K、observed图和训练配置计算不可混用的影子协议签名。"""
+
 
     settings = shadow_settings(config)
     run = Path(config["experiment"]["output_dir"])
@@ -70,11 +65,7 @@ def shadow_contract(config: dict) -> dict[str, str]:
 
 
 def audit_shadow_artifacts(config: dict, stage: str) -> dict[str, str]:
-    """按阶段验证影子数据→最佳模型导出→特征→攻击指标的完整来源链。
 
-    返回当前阶段下游应保存的来源字段；正式流水线resume与单阶段入口共用本审计。
-    哈希只读公开Top-K、observed图和SMIA自身产物，不读取隐藏社交标签。
-    """
 
     root = Path(config["experiment"]["output_dir"]) / "attacks" / "smia"
     contract = shadow_contract(config)
@@ -89,7 +80,6 @@ def audit_shadow_artifacts(config: dict, stage: str) -> dict[str, str]:
     model_dir = root / "stage2_shadow"
     metadata = json.loads((model_dir / "metadata.json").read_text(encoding="utf-8"))
     require_contract(metadata, contract, model_dir)
-    # 所有Embedding都由载回的同一个最佳模型导出；逐文件审计防止只替换其中一张表。
     for name in ("model.ckpt", "user_embeddings.pt", "item_embeddings.pt", "social_user_embeddings.pt", "behavior_user_embeddings.pt", "smia_raw_auxiliary_embeddings.pt"):
         require_contract(metadata.get("artifact_sha256", {}), {name: file_sha256(model_dir / name)}, model_dir / name)
     contract.update({
@@ -113,10 +103,10 @@ def audit_shadow_artifacts(config: dict, stage: str) -> dict[str, str]:
 
 
 class SMIAShadowEarlyStopping(PublishedTopKShadowEarlyStopping):
-    """SMIA适配器：保留作者双辅助分支打分及原检查点键，避免协议发生漂移。"""
+
 
     def __init__(self, *, config: dict, topk: dict[int, list[int]], num_items: int, contract: dict, existing_checkpoint: dict | None = None) -> None:
-        """仅注入SMIA配置；采样、早停计数和随机状态恢复统一复用公共引擎。"""
+
 
         super().__init__(
             settings=shadow_settings(config), seed=int(config["seed"]),

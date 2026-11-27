@@ -1,8 +1,3 @@
-"""Stage 2影子推荐器训练入口。
-
-攻击者把目标Top-K视作带排名权重的伪交互，并只使用observed社交边训练影子推荐器。
-输出影子用户/物品embedding，供Stage 3构造384维用户表示。
-"""
 
 from __future__ import annotations
 
@@ -41,7 +36,6 @@ from utils.seed import set_seed
 
 
 def ensure_splits(config: dict, dataset_bundle, artifact_dir: str | None) -> str:
-    """复用已有社交划分；若首次运行则按固定seed创建一次共享划分。"""
 
     split_dir = get_split_dir(config, artifact_dir)
     manifest_path = Path(split_dir) / "split_manifest.json"
@@ -60,9 +54,7 @@ def ensure_splits(config: dict, dataset_bundle, artifact_dir: str | None) -> str
 
 
 def main() -> None:
-    """构造排名加权影子交互图并训练与目标骨干对应的影子推荐器。"""
 
-    # 1. 加载Stage 1公开Top-K，并转换为带排名权重的用户—物品边。
     parser = argparse.ArgumentParser(description="Train the shadow recommender on output-driven shadow graphs.")
     parser.add_argument("--config", required=True, help="Path to the experiment config.")
     parser.add_argument("--artifact_dir", default=None, help="Optional artifact root override.")
@@ -89,7 +81,6 @@ def main() -> None:
         item < 0 or item >= dataset_bundle.num_items for items in topk.values() for item in items
     ):
         raise ValueError("Ours target Top-K must cover all users with valid item IDs")
-    # 完整Top-K确定原排名权重；训练图只使用前K−2项，留出项不进入传播或正样本。
     shadow_splits = split_rank_weighted_topk(topk, int(config["target"]["topk"]), float(config["shadow"]["beta"]))
     weighted_interactions = shadow_splits["train"]
     contract = shadow_contract(config, topk_path, Path(split_dir) / "observed_edges.csv")
@@ -99,7 +90,6 @@ def main() -> None:
         write_interactions_csv(Path(stage2_dir) / f"shadow_{name}_interactions.csv", shadow_splits[name])
     logger.info("Saved %s shadow interactions to %s", len(weighted_interactions), shadow_ui_path)
 
-    # 2. 只使用攻击者可观察的社交边训练影子推荐器。
     observed_edges = read_pairs_csv(str(Path(split_dir) / "observed_edges.csv"))
     logger.info("Starting shadow recommender training with %s observed social edges", len(observed_edges))
     logger.info("Using %s backbone for stage2_shadow", get_stage_backbone_name(config, "shadow"))
@@ -126,10 +116,8 @@ def main() -> None:
         ),
         negative_sampling_history={user: set(items) for user, items in topk.items()},
     )
-    # 把Top-K来源写入bundle、检查点和元数据，使Stage 2之后无法混用旧缓存。
     embedding_bundle.source_topk_sha256 = source_topk_sha256
     save_bundle(str(Path(stage2_dir) / "embedding_bundle.json"), embedding_bundle)
-    # 公共训练器已保存来源和最佳参数，不二次重写检查点，以保持下游哈希稳定。
     metadata_path = Path(embedding_bundle.metadata_path)
     metadata = read_json(metadata_path) if metadata_path.is_file() else {}
     metadata["source_topk_sha256"] = source_topk_sha256

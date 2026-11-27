@@ -1,4 +1,4 @@
-"""作者公开特征的批量实现；只使用冻结的社交分支原始参数。"""
+
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def canonical_pairs(pairs: torch.Tensor, num_users: int) -> torch.Tensor:
 
 def build_inputs(method: str, social_user: torch.Tensor, social_item: torch.Tensor,
                  topk: dict[int, list[int]], k: int) -> dict[str, torch.Tensor]:
-    """构造小规模用户级缓存，不展开用户对；不读取行为或目标 embedding。"""
+
 
     if method not in METHODS:
         raise ValueError(f"Unknown social attack: {method}")
@@ -41,19 +41,23 @@ def build_inputs(method: str, social_user: torch.Tensor, social_item: torch.Tens
         raise ValueError("Published Top-K contains an out-of-range item")
     if k > 1 and bool((items.sort(1).values.diff(dim=1) == 0).any()):
         raise ValueError("Published Top-K contains duplicate items")
+    if method == "en_miars":
+        means = torch.cat([social_item[chunk].mean(1) for chunk in items.split(256)])
+        return {"mean_embeddings": means}
     return {"topk_items": items, "social_user_embeddings": social_user,
             "social_item_embeddings": social_item}
 
 
 class SocialPairFeatures(nn.Module):
-    """在设备上按批次构造 8K 特征，所有缓存均为无梯度 buffer。"""
+
 
     def __init__(self, method: str, inputs: dict[str, torch.Tensor]) -> None:
         super().__init__()
         if method not in METHODS:
             raise ValueError(f"Unknown social attack: {method}")
         self.method = method
-        expected = {"topk_items", "social_user_embeddings", "social_item_embeddings"}
+        expected = ({"mean_embeddings"} if method == "en_miars" else
+                    {"topk_items", "social_user_embeddings", "social_item_embeddings"})
         if set(inputs) != expected:
             raise ValueError("Feature input fields do not match the selected method")
         for key, value in inputs.items():
@@ -65,18 +69,22 @@ class SocialPairFeatures(nn.Module):
             elif value.dtype != torch.float32 or not bool(torch.isfinite(value).all()):
                 raise ValueError("Embedding caches must be finite float32 tensors")
             self.register_buffer(key, value.detach().clone(), persistent=False)
-        if (len(self.topk_items) != len(self.social_user_embeddings)
-                or self.social_user_embeddings.shape[1] != self.social_item_embeddings.shape[1]):
-            raise ValueError("Social user/item representations and Top-K do not align")
-        if bool(((self.topk_items < 0) | (self.topk_items >= len(self.social_item_embeddings))).any()):
-            raise ValueError("Cached Top-K contains an out-of-range item")
-        if self.topk_items.shape[1] > 1 and bool((self.topk_items.sort(1).values.diff(dim=1) == 0).any()):
-            raise ValueError("Cached Top-K contains duplicate items")
-        self.num_users = len(self.topk_items)
-        self.input_dim = 8 * self.topk_items.shape[1]
+        if method == "en_miars":
+            self.num_users = len(self.mean_embeddings)
+            self.input_dim = 2 * self.mean_embeddings.shape[1]
+        else:
+            if (len(self.topk_items) != len(self.social_user_embeddings)
+                    or self.social_user_embeddings.shape[1] != self.social_item_embeddings.shape[1]):
+                raise ValueError("Social user/item representations and Top-K do not align")
+            if bool(((self.topk_items < 0) | (self.topk_items >= len(self.social_item_embeddings))).any()):
+                raise ValueError("Cached Top-K contains an out-of-range item")
+            if self.topk_items.shape[1] > 1 and bool((self.topk_items.sort(1).values.diff(dim=1) == 0).any()):
+                raise ValueError("Cached Top-K contains duplicate items")
+            self.num_users = len(self.topk_items)
+            self.input_dim = 8 * self.topk_items.shape[1]
 
     def _direction(self, source: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """每类距离完整保留 K 个位置，再按 L1、L2、余弦、BC 的次序拼接。"""
+
 
         items = self.social_item_embeddings[self.topk_items[source]]
         other = self.social_user_embeddings[target, None, :]
@@ -85,17 +93,19 @@ class SocialPairFeatures(nn.Module):
         l2 = delta.square().sum(-1).sqrt()
         denominator = (items.norm(dim=-1) * other.norm(dim=-1)).clamp_min(EPSILON)
         cosine = 1 - (items * other).sum(-1) / denominator
-        # 保留作者的 ||e+h||_1 分母，不替换成另一种 Bray-Curtis 定义。
         bray_curtis = l1 / (items + other).abs().sum(-1).clamp_min(EPSILON)
         return torch.cat((l1, l2, cosine, bray_curtis), dim=-1)
 
     @torch.no_grad()
     def forward(self, pairs: torch.Tensor) -> torch.Tensor:
-        """只计算冻结特征；分类器在此函数之外正常反向传播。"""
+
 
         pairs = canonical_pairs(pairs, self.num_users)
         left, right = pairs[:, 0], pairs[:, 1]
-        result = torch.cat((self._direction(left, right), self._direction(right, left)), -1)
+        if self.method == "en_miars":
+            result = torch.cat((self.mean_embeddings[left], self.mean_embeddings[right]), -1)
+        else:
+            result = torch.cat((self._direction(left, right), self._direction(right, left)), -1)
         if not bool(torch.isfinite(result).all()):
             raise ValueError("Social baseline features contain non-finite values")
         return result

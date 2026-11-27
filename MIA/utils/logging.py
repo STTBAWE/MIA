@@ -1,4 +1,3 @@
-"""控制台与UTF-8文件双写的统一日志工具。"""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from utils.config import dump_config_text
 
 
 def get_logger(name: str, log_file: str | None = None) -> logging.Logger:
-    """创建不重复handler的INFO日志器。"""
 
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
@@ -32,6 +30,5 @@ def get_logger(name: str, log_file: str | None = None) -> logging.Logger:
 
 
 def log_config(logger: logging.Logger, config: dict) -> None:
-    """在阶段日志开头记录本次完整解析配置。"""
 
     logger.info("Loaded configuration:\n%s", dump_config_text(config))

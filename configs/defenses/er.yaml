@@ -1,0 +1,9 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "er",
+    "implementation": "smia_er_differentiable_v1",
+    "target_training": true,
+    "lambda_er": 3.0
+  }
+}

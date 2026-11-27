@@ -1,4 +1,3 @@
-"""运行 Ours 攻击超参对照，使用固定隐藏社交评估集。"""
 
 from __future__ import annotations
 
@@ -49,7 +48,6 @@ DEFAULT_SOURCE = "outputs/runs/ciaodvd_seed41/ciaodvd/design_nodef/seed41"
 
 
 def make_matrix(topks: tuple[int, ...], percents: tuple[int, ...]) -> tuple[tuple[int, int], ...]:
-    """合并两条曲线，共同点只在被请求时运行，且优先生成对照结果。"""
     settings = dict.fromkeys((*((k, 10) for k in topks), *((50, p) for p in percents)))
     if BASELINE in settings:
         return (BASELINE, *(setting for setting in settings if setting != BASELINE))
@@ -57,7 +55,6 @@ def make_matrix(topks: tuple[int, ...], percents: tuple[int, ...]) -> tuple[tupl
 
 
 def save_config(config: dict, path: Path) -> None:
-    """拒绝在已有目录中恢复不同实验配置。"""
     if path.exists():
         if not configs_match_for_resume(load_config(str(path)), config):
             raise ValueError(f"实验配置已变化，请使用新输出目录：{path}")
@@ -66,14 +63,12 @@ def save_config(config: dict, path: Path) -> None:
 
 
 def write_progress(path: Path, payload: dict) -> None:
-    """原子替换实验清单，便于从上一个完整阶段恢复。"""
     pending = path.with_suffix(".tmp")
     write_json(pending, payload)
     pending.replace(path)
 
 
 def run_stage(config: dict, stage: str, config_path: Path) -> None:
-    """运行正式阶段，复用完成产物前调用统一流水线的来源审计。"""
     run_dir = config_path.parent
     progress_path = run_dir / "stage_timings.json"
     progress = read_json(progress_path) if progress_path.exists() else {}
@@ -81,7 +76,6 @@ def run_stage(config: dict, stage: str, config_path: Path) -> None:
     if _stage_completion_file(config, stage).exists() and entry.get("status") in {"ok", "running"}:
         validate_completed_stage_for_resume(config, stage)
         if entry["status"] == "running":
-            # 上次在阶段产物落盘后中断，恢复已通过审计的产物。
             entry.update(status="ok", seconds=time.time() - entry["started_at"])
             write_progress(progress_path, progress)
         return
@@ -102,7 +96,6 @@ def run_stage(config: dict, stage: str, config_path: Path) -> None:
 def make_splits(
     bundle: DatasetBundle, source_shared: Path, seed: int, percents: tuple[int, ...], reservoir_percent: int,
 ) -> tuple[dict, dict, dict, int]:
-    """一次打乱真实图，固定留出集，并排除所有档位的分类器负例。"""
     full_edges = set(read_social_edges_csv(bundle.social_edges_path))
     order = sorted(full_edges)
     rng = random.Random(seed)
@@ -131,7 +124,6 @@ def make_splits(
 
 
 def copy_prepared(bundle: DatasetBundle, dest: Path) -> None:
-    """将各档位共同的推荐训练数据绑定到本轮目录，原产物只读。"""
     dest.mkdir(parents=True, exist_ok=True)
     new_paths = {}
     for field in fields(bundle):
@@ -144,11 +136,9 @@ def copy_prepared(bundle: DatasetBundle, dest: Path) -> None:
 
 
 def prepare_inputs(root: Path, configs: dict, bundle: DatasetBundle, source_shared: Path) -> dict:
-    """生成所有档位的共享输入，逐文件一致性校验通过后才开始训练。"""
     path = root / "fixed_inputs.json"
     by_percent = {percent: config for (_, percent), config in configs.items()}
     percents = tuple(sorted(by_percent))
-    # 沿用至少隐藏到 50% 的评估协议，并保证评估正边在所有档位都不可见。
     reservoir_percent = max(50, max(percents))
     seed = int(by_percent[10]["seed"])
     protocol = by_percent[10]["splits"]["protocol"]
@@ -249,7 +239,6 @@ def prepare_inputs(root: Path, configs: dict, bundle: DatasetBundle, source_shar
 
 
 def publish_lists(configs: dict, anchor: dict, rankings: dict[int, list[int]]) -> dict:
-    """每档列表都取唯一 Top-100 排名的前缀，并记录分组输入的哈希。"""
     import torch
 
     anchor_dir = Path(anchor["experiment"]["output_dir"]) / "common/target_topk"
@@ -283,7 +272,6 @@ def publish_lists(configs: dict, anchor: dict, rankings: dict[int, list[int]]) -
 
 
 def collect_result(config: dict, k: int, percent: int, inputs: dict, topk_metadata: dict) -> dict:
-    """核对训练所用图、榜单和验证协议后，从正式测试指标取数。"""
     exp = config["experiment"]
     run_dir = Path(exp["output_dir"])
     metrics_path = _stage_completion_file(config, "ours_eval")
@@ -325,7 +313,6 @@ def collect_result(config: dict, k: int, percent: int, inputs: dict, topk_metada
 
 
 def save_results(root: Path, entries: dict) -> None:
-    """增量记录结果，有共同点时才计算相对变化。"""
     baseline = entries.get(BASELINE)
     rows = list(entries.values())
     if baseline is not None:
@@ -344,7 +331,6 @@ def plot_results(
     root: Path, entries: dict, *, topks: tuple[int, ...] = TOPKS, percents: tuple[int, ...] = PERCENTS,
     panel_labels: tuple[str, str] = ("a", "b"),
 ) -> None:
-    """在各参数图中同轴绘制 AUC 和 F1，并统一两张图的纵轴范围。"""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -359,7 +345,6 @@ def plot_results(
     all_values = [entry[key] for entry in entries.values() for key, *_ in series]
     lower, upper = min(all_values), max(all_values)
     padding = max(0.005, (upper - lower) * 0.08)
-    # Leave room above the curves for the legend in each panel.
     ylim = (max(0, lower - padding), min(1, upper + 3 * padding))
     topk_panel, observed_panel = panel_labels
     for filename, x, keys, label, labels in (
@@ -448,7 +433,6 @@ def main() -> None:
                                          data_root=args.data_root, output_root=root, run_tag=f"k{k:03d}_rho{percent:02d}")
         if config["attack"]["train_negative_ratio"] != 1:
             raise ValueError("固定评估划分依赖原有的 1:1 分类器负采样协议")
-        # 分数据集记录协议身份，历史 CiaoDVD 产物仍可按原签名恢复。
         config["splits"].update(rho=percent / 100, protocol=PROTOCOL.replace(DATASET, dataset, 1))
         signature = shared_signature(config)
         config["experiment"].update(

@@ -1,8 +1,4 @@
-"""item_replacement：基于有符号连边概率差的逐次同槽替换。
 
-学生只用原始 Top-50 训练，发布时用原始推荐分数筛选并贪心选择换入项。
-全目录发布与固定 1+999 评价共用同一核心，评价正例和外部攻击信息不进入防御。
-"""
 from __future__ import annotations
 import hashlib
 import json
@@ -32,7 +28,6 @@ TRAINING = dict(hidden_dims=[128,64],dropout=.1,lr=.001,weight_decay=0.,
                 distillation_weight=1.,temperature=1.)
 
 def _save(payload: Any, path: Path) -> None:
-    """原子写入单个缓存，避免中断留下貌似完整的检查点。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     torch.save(payload, temporary)
@@ -40,14 +35,12 @@ def _save(payload: Any, path: Path) -> None:
 
 
 def _require(payload: dict, expected: dict, path: Path) -> None:
-    """只允许复用绑定相同来源、配置和候选空间的产物。"""
     mismatched = [key for key, value in expected.items() if payload.get(key) != value]
     if mismatched:
         raise ValueError(f"Distilled-risk artifact mismatch at {path}: {mismatched}")
 
 
 def _tensor_hash(*values: torch.Tensor) -> str:
-    """对张量内容、类型和形状一起哈希，区分全目录与采样列表。"""
     digest = hashlib.sha256()
     for value in values:
         value = value.detach().cpu().contiguous()
@@ -57,7 +50,6 @@ def _tensor_hash(*values: torch.Tensor) -> str:
 
 
 def compute_rank_weights(length: int) -> torch.Tensor:
-    """在归一化排名上做 softmax；首尾权重比为 e，避免尾部权重近乎为零。"""
     if length <= 1:
         raise ValueError("Top-L must contain at least two items")
     return torch.softmax(-torch.arange(length, dtype=torch.float32) / (length - 1), dim=0)
@@ -65,8 +57,6 @@ def compute_rank_weights(length: int) -> torch.Tensor:
 
 def build_list_representations(items: torch.Tensor, embeddings: torch.Tensor,
                                weights: torch.Tensor) -> torch.Tensor:
-    """按原始位置权重聚合；不对物品或聚合结果额外做 L2 归一化。"""
-    # 分批取物品表示，避免一次展开全部用户的 [U,L,D] 中间张量。
     rows = []
     for batch in items.split(256):
         rows.append((embeddings[batch] * weights.view(1, -1, 1)).sum(dim=1))
@@ -74,7 +64,6 @@ def build_list_representations(items: torch.Tensor, embeddings: torch.Tensor,
 
 
 def build_private_pair_split(edges: list[tuple[int, int]], num_users: int, seed: int) -> dict:
-    """完整私有图正边按 70/15/15 划分，各集合采样互斥、等量的真实非边。"""
     full_edges = set()
     for left, right in edges:
         if not 0 <= left < num_users or not 0 <= right < num_users:
@@ -101,7 +90,6 @@ def build_private_pair_split(edges: list[tuple[int, int]], num_users: int, seed:
 
 
 def build_fixed_contexts(edges: list[tuple[int, int]], num_users: int, seed: int) -> dict:
-    """所有朋友均保留；逐用户等量无放回采样非朋友，随后冻结复用。"""
     neighbors = [set() for _ in range(num_users)]
     for left, right in edges:
         if not 0 <= left < num_users or not 0 <= right < num_users:
@@ -113,7 +101,6 @@ def build_fixed_contexts(edges: list[tuple[int, int]], num_users: int, seed: int
     for user, adjacent in enumerate(neighbors):
         if num_users-1-len(adjacent) < len(adjacent):
             raise ValueError(f"User {user} has insufficient true nonfriends for equal-size sampling")
-        # 稀疏社交图用拒绝采样，避免为每个用户扫描全部用户造成平方级开销。
         rng = random.Random(seed + 1_000_003*(user+1))
         sampled = set()
         while len(sampled) < len(adjacent):
@@ -128,7 +115,6 @@ def build_fixed_contexts(edges: list[tuple[int, int]], num_users: int, seed: int
 @torch.no_grad()
 def _pair_logits(model: nn.Module, representations: torch.Tensor, pairs: torch.Tensor,
                  batch_size: int) -> torch.Tensor:
-    """固定 canonical 用户对顺序批量预测，不启用 Dropout 或梯度。"""
     model.eval()
     outputs = []
     for batch in pairs.split(batch_size):
@@ -139,7 +125,6 @@ def _pair_logits(model: nn.Module, representations: torch.Tensor, pairs: torch.T
 
 def bernoulli_distillation_loss(student_logits: torch.Tensor, teacher_logits: torch.Tensor,
                                 temperature: float) -> torch.Tensor:
-    """稳定计算 KL(教师 Bernoulli || 学生 Bernoulli)，并乘温度平方。"""
     student = student_logits / temperature
     teacher = teacher_logits.detach() / temperature
     teacher_logs = torch.stack([F.logsigmoid(teacher), F.logsigmoid(-teacher)], dim=-1)
@@ -151,7 +136,6 @@ def _train_classifier(*, config: dict, representations: torch.Tensor, splits: di
                       path: Path, contract: dict, seed: int, logger: logging.Logger,
                       teacher: nn.Module | None = None,
                       teacher_representations: torch.Tensor | None = None) -> tuple[nn.Module, dict]:
-    """训练教师或学生；每轮验证 AUC 选模，测试只在恢复最佳权重后计算。"""
     cfg = config["defense"]
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -165,7 +149,6 @@ def _train_classifier(*, config: dict, representations: torch.Tensor, splits: di
         return model.eval().requires_grad_(False), cached["metrics"]
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
     train = splits["train"]
-    # 教师固定后，只缓存训练用户对的 logit；验证/测试标签均不进入蒸馏训练。
     teacher_logits = torch.zeros(len(train["pairs"]))
     if teacher is not None:
         teacher.eval().requires_grad_(False)
@@ -219,7 +202,6 @@ def _train_classifier(*, config: dict, representations: torch.Tensor, splits: di
 
 
 def canonical_pairs(pairs: torch.Tensor) -> torch.Tensor:
-    """四部分特征有序，因此训练、验证和Mask均以较小用户ID在左。"""
     if pairs.ndim != 2 or pairs.shape[1] != 2 or bool((pairs < 0).any()):
         raise ValueError("用户对必须是非负整数[B,2]")
     ordered = torch.sort(pairs.long(), dim=1).values
@@ -229,12 +211,10 @@ def canonical_pairs(pairs: torch.Tensor) -> torch.Tensor:
 
 
 def read_json(path):
-    """只读取当前轮明确绑定的 JSON 产物。"""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def write_json(path, value):
-    """原子保存进度，防止中断后把半个 JSON 当成已完成结果。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -243,14 +223,12 @@ def write_json(path, value):
 
 
 def frozen_json(path, value):
-    """允许相同协议断点续跑；不同来源和种子不得覆盖同名产物。"""
     if Path(path).exists() and read_json(path) != value:
         raise ValueError(f"已有产物协议不一致，拒绝覆盖：{path}")
     write_json(path, value)
 
 
 def save_tensor(path, value):
-    """张量也采用临时文件再替换，完成标记最后写入。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -259,7 +237,6 @@ def save_tensor(path, value):
 
 
 def parameters(seed, length, defense_config=None):
-    """全目录和采样共用原始分数比例门槛与贪心选择规则。"""
     cfg = defense_config or {}
     return dict(L=length, protected_prefix=0, head_budget=10, tail_budget=40,
                 eta=cfg.get("eta", .5), quality_rule="raw_score_ratio",
@@ -270,13 +247,11 @@ def parameters(seed, length, defense_config=None):
 
 
 def student_validation(student, representations, split):
-    """用固定的原始 Top-50 表示评估学生。"""
     probability = _pair_logits(student, representations, split["pairs"], 2048).sigmoid()
     return binary_classification_metrics(probability.tolist(), split["labels"].int().tolist(), .5)
 
 
 def train_defender(config, paths, sources, table, output):
-    """本种子重新构造私有划分并训练唯一教师、唯一学生，目标嵌入始终冻结。"""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     seed = int(config["seed"])
     output.mkdir(parents=True, exist_ok=True)
@@ -299,7 +274,6 @@ def train_defender(config, paths, sources, table, output):
     else:
         splits = build_private_pair_split(graph, len(users), seed)
         save_tensor(split_path, dict(contract=contract, splits=splits))
-    # 检查三个用户对集合互斥，负例均不属于完整真实私有图。
     seen = set()
     true_edges = {tuple(sorted((u, v))) for u, v in graph if u != v}
     for split in splits.values():
@@ -320,7 +294,6 @@ def train_defender(config, paths, sources, table, output):
     handler.close()
     logger.removeHandler(handler)
     teacher.eval().requires_grad_(False)
-    # 教师刚结束训练时仍可能保留最后一批的旧梯度；清空后才能审计蒸馏阶段无新梯度。
     teacher.zero_grad(set_to_none=True)
     write_json(output / "teacher_diagnostics.json", teacher_metrics)
     weights = compute_rank_weights(50)
@@ -346,7 +319,6 @@ def train_defender(config, paths, sources, table, output):
         student.load_state_dict(saved["model_state"])
         metrics = saved["metrics"]
     else:
-        # 每个用户只聚合一次原始 Top-50，训练、验证和测试都读取该冻结表示。
         representations = build_list_representations(original_top50.to(device), item_embeddings, weights.to(device))
         train_pairs = canonical_pairs(splits["train"]["pairs"])
         soft = _pair_logits(teacher, users.to(device), train_pairs, 512)
@@ -396,18 +368,13 @@ def train_defender(config, paths, sources, table, output):
         raise ValueError("训练修改了成熟物品嵌入")
     write_json(output / "student_diagnostics.json", metrics)
     save_tensor(output / "student_head.pt", dict(contract=contract, model_state=student.state_dict()))
-    # 发布阶段只读分类头；清空最后一批梯度并显式冻结，避免后续误建优化图。
     student.zero_grad(set_to_none=True)
     return student, item_embeddings, context
 
 
 @torch.no_grad()
 def global_ranking(config, bundle, paths, sources, output):
-    """保留原始Top50，各用户扩展到至多5000个合法未见物品。
 
-扩展部分按 Full 分数降序、ID 升序；与旧探索一样先冻结原始前缀，防止
-重新打分的浮点微差改变两种方法共同的原始发布列表。
-"""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     history = build_interaction_history(read_interactions_csv(str(paths["train"])))
     limit = int(config["defense"]["global_length"])
@@ -448,7 +415,6 @@ def global_ranking(config, bundle, paths, sources, output):
         scores.scatter_(1, prefix, -torch.inf)
         order = scores.argsort(dim=1, descending=True, stable=True)[:, :length-50]
         extension_scores = scores.gather(1, order)
-        # 不同用户长度不同，-1/-inf只用于张量补齐，绝不视为实际候选。
         valid = torch.arange(length-50, device=device)[None] < valid_lengths[batch.cpu()].to(device)[:, None]-50
         ids_rows.append(torch.cat((prefix, order.masked_fill(~valid, -1)), 1).cpu())
         score_rows.append(torch.cat((prefix_scores, extension_scores.masked_fill(~valid, -torch.inf)), 1).cpu().double())
@@ -465,7 +431,6 @@ def global_ranking(config, bundle, paths, sources, output):
 
 
 def defend_scope(seed, scope, table, student, embeddings, context, output, defense_config=None):
-    """全目录和1+999使用同一个原始 item_replacement 核心，正例/真实标签不进入核心。"""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     destination = output / scope
     destination.mkdir(parents=True, exist_ok=True)
@@ -496,7 +461,6 @@ def defend_scope(seed, scope, table, student, embeddings, context, output, defen
 
 @torch.no_grad()
 def measure_link_score_gap(student, user, states, peers, context):
-    """计算每个列表状态的有符号朋友与非朋友连边概率均值差。"""
     friends, nonfriends = context["friends"][user], context["nonfriends"][user]
     if not friends or len(friends) != len(nonfriends):
         raise ValueError("当前用户需要非空且等量的固定朋友/非朋友上下文")
@@ -511,7 +475,6 @@ def measure_link_score_gap(student, user, states, peers, context):
         features = build_pair_features(torch.where(canonical, anchor, other), torch.where(canonical, other, anchor))
         pieces.append(student(features))
     logits = torch.cat(pieces).reshape(len(states), length).double()
-    # 两组都用连边概率，包含全部参照用户，保留均值差的符号。
     probabilities = logits.sigmoid()
     mean_friend = probabilities[:, :n].mean(1)
     mean_nonfriend = probabilities[:, n:].mean(1)
@@ -519,20 +482,17 @@ def measure_link_score_gap(student, user, states, peers, context):
     values = summaries.cpu().numpy()
     if not np.isfinite(values).all():
         raise ValueError("连边概率均值差不是有限值")
-    # 产物中的 J 字段表示当前协议下的 G_u，协议版本区分历史 KL。
     return {"J": values[:, 0], "mean_q_friend": values[:, 1], "mean_q_nonfriend": values[:, 2]}
 
 
 @torch.no_grad()
 def defend(*, student, items, users, full, embeddings, peers, context, weights,
            parameters, logger_prefix="item_replacement", measure=measure_link_score_gap, valid_lengths=None):
-    """只尝试替换正归因槽位，并用实际同槽插入的风险改善决定是否换位。"""
     length = int(parameters["L"])
     prefix, head_budget, tail_budget = parameters["protected_prefix"], parameters["head_budget"], parameters["tail_budget"]
     eta = parameters["eta"]
     if items.shape != full.shape or items.shape != (len(users), length) or len(weights) != 50 or length < 50:
         raise ValueError("列表、分数、用户或50项权重不对齐")
-    # 采样评价不传此参数时，仍使用完整1000项；全目录按行截去补齐部分。
     valid_lengths = (torch.full((len(users),), length, dtype=torch.long) if valid_lengths is None
                      else valid_lengths.detach().cpu())
     if valid_lengths.shape != (len(users),) or valid_lengths.dtype != torch.long or bool(((valid_lengths < 50) | (valid_lengths > length)).any()):
@@ -548,16 +508,13 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
         original = items[row, :50].tolist()
         has_friends = bool(context["friends"][user])
         if not has_friends or row_length == 50:
-            # 只有原始 Top-50 时无需计算 Mask 或尝试替换。
             results.append(original)
             user_stats.append(dict(user_id=user, applicable=False, replacements=0, head_replacements=0,
                 tail_replacements=0, rollback=False, skip_reason="no_candidate" if has_friends else "no_friends"))
             continue
         output, local = original.copy(), []
-        # 保持原升序与边界等号，等价地用布尔可用集合加速候选筛选。
         available=np.ones(row_length,dtype=bool); available[:50]=False
         heads = tails = 0
-        # 直接使用有效窗口内的原始 Full 分数，门槛以原始槽位物品为基准。
         raw_scores = full[row, :row_length].double().numpy()
         values_L = embeddings[items[row, :row_length].to(embeddings.device)]
         values = values_L[:50]
@@ -566,7 +523,6 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
         initial = measure(student, user, torch.cat((anchor[None], anchor[None]-values*weights[:, None]), 0), peers, context)
         removal = initial["J"][0]-initial["J"][1:]
         all_risks.extend(removal.tolist())
-        # 只处理保留时会提高原列表风险的物品，保留初始归因非正的槽位。
         targets = sorted(
             (position for position in range(prefix, 50) if removal[position] > 0),
             key=lambda position: (-removal[position], position),
@@ -594,7 +550,6 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
             if not feasible:
                 failures["no_actual_improvement"] += 1
                 continue
-            # 随机提议后，确定性地选择本轮 J 最小的严格改善候选，同分优先原始排名。
             selected = min(feasible, key=lambda j: (float(measured["J"][j+3]), candidates[j]))
             candidate = candidates[selected]
             after, mask_J = float(measured["J"][selected+3]), float(measured["J"][2])
@@ -613,7 +568,6 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
                 proposed_candidates=len(candidates), improving_candidates=len(feasible),
                 mean_q_friend_before=float(measured["mean_q_friend"][1]), mean_q_friend_after=float(measured["mean_q_friend"][selected+3]),
                 mean_q_nonfriend_before=float(measured["mean_q_nonfriend"][1]), mean_q_nonfriend_after=float(measured["mean_q_nonfriend"][selected+3])))
-        # 同批复核完整原始/最终表示；数值批差导致越过原始J则整用户回退。
         final = measure(student, user, torch.stack((original_anchor, anchor)), peers, context)["J"]
         rollback = bool(final[1] > final[0]+1e-12)
         if rollback:
@@ -627,7 +581,6 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
         if (row+1) % 128 == 0 or row+1 == len(users):
             print(logger_prefix, row+1, "/", len(users), "seconds", round(time.perf_counter()-started, 1), flush=True)
     result = torch.tensor(results, dtype=torch.long)
-    # 归属检查也只认可有效候选，补齐位置替换成物品ID范围之外的哨兵。
     padding = torch.arange(length)[None] >= valid_lengths[:, None]
     sorted_items = items.masked_fill(padding, len(embeddings)).sort(1).values.contiguous()
     positions = torch.searchsorted(sorted_items, result.contiguous())
@@ -660,7 +613,6 @@ def defend(*, student, items, users, full, embeddings, peers, context, weights,
 
 
 def validate_item_replacement_config(config: dict) -> None:
-    """校验统一质量门槛与提议数，拒绝仍使用旧版规则的覆盖配置。"""
     cfg = config["defense"]
     legacy_keys = sorted({"eta_head", "eta_tail", "candidate_fraction"}.intersection(cfg))
     if legacy_keys:
@@ -683,7 +635,6 @@ def validate_item_replacement_config(config: dict) -> None:
 
 
 def source_paths(config: dict, bundle) -> tuple[dict, dict]:
-    """统一从实际目标来源取冻结嵌入，不把其他运行或采样排名当成全目录输入。"""
     from utils.artifacts import get_target_stage_dir, get_stage_dir
     target = Path(get_target_stage_dir(config))
     topk = Path(get_stage_dir(config, "target_topk"))
@@ -697,14 +648,12 @@ def source_paths(config: dict, bundle) -> tuple[dict, dict]:
 
 
 def _artifact_hashes(directory: Path) -> dict:
-    """记录模型、上下文、排名和列表实际字节，完成标记不能替代依赖检查。"""
     return {str(p.relative_to(directory)): sha256_file(p)
             for p in sorted(directory.rglob("*"))
             if p.is_file() and p.name != "artifact_manifest.json" and not p.name.endswith(".tmp")}
 
 
 def seal_item_replacement_artifacts(config: dict, bundle, directory: Path, scope: str) -> dict:
-    """阶段最后写清单；源码版本、目标来源、配置、候选空间分别绑定。"""
     _, sources = source_paths(config, bundle)
     manifest = dict(implementation=IMPLEMENTATION, seed=int(config["seed"]), scope=scope,
         source_sha256=sha256_file(Path(__file__)), sources=sources,
@@ -714,7 +663,6 @@ def seal_item_replacement_artifacts(config: dict, bundle, directory: Path, scope
 
 
 def audit_item_replacement_artifacts(config: dict, bundle, directory: Path, scope: str) -> dict:
-    """只接受与当前输入逐项一致的正式缓存；旧探索结果按只读历史保存。"""
     validate_item_replacement_config(config)
     manifest = read_json(directory/"artifact_manifest.json")
     _, sources = source_paths(config, bundle)
@@ -727,7 +675,6 @@ def audit_item_replacement_artifacts(config: dict, bundle, directory: Path, scop
 
 
 def prepare_item_replacement_defender(config: dict, bundle, directory: Path):
-    """公共 Top-K 阶段训练一次教师和学生，随后两个外部攻击共享发布列表。"""
     validate_item_replacement_config(config)
     directory.mkdir(parents=True, exist_ok=True)
     paths, sources = source_paths(config, bundle)
@@ -737,7 +684,6 @@ def prepare_item_replacement_defender(config: dict, bundle, directory: Path):
 
 
 def publish_item_replacement(config: dict, bundle, directory: Path) -> dict[int, list[int]]:
-    """全目录发布只使用物品列表和私有社交图，不接收推荐测试正例。"""
     table, student, embeddings, context = prepare_item_replacement_defender(config, bundle, directory)
     result = defend_scope(config["seed"], "global", table, student, embeddings, context, directory,
                           defense_config=config["defense"])
@@ -746,7 +692,6 @@ def publish_item_replacement(config: dict, bundle, directory: Path) -> dict[int,
 
 
 def load_student_head(checkpoint: Path, dimension: int, device: torch.device):
-    """兼容当前方法已有分类头与整学生检查点，仅恢复单个分类器。"""
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     state = saved["model_state"]
     if any(key.startswith("attack_head.") for key in state):
@@ -759,7 +704,6 @@ def load_student_head(checkpoint: Path, dimension: int, device: torch.device):
 
 def reapply_item_replacement_on_sampled_ranking(config: dict, bundle, ranking_data,
                                    global_dir: Path, output_dir: Path):
-    """采样用户重新聚合和 Mask，同伴始终使用全目录原始 Top50 的冻结表示。"""
     from utils.sampled_ranking import score_sampled_candidates_from_embeddings
     audit_item_replacement_artifacts(config, bundle, global_dir, "global")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -774,7 +718,6 @@ def reapply_item_replacement_on_sampled_ranking(config: dict, bundle, ranking_da
     columns = scores.argsort(dim=1, descending=True, stable=True)
     table = dict(user_ids=ranking_data.users, item_ids=ranking_data.candidates.gather(1, columns),
         full_scores=scores.gather(1, columns).double(), candidate_sha256=ranking_data.candidate_sha256)
-    # 复用替换核心，采样绑定额外记录其全目录模型和上下文，绝不重新训练。
     output_dir.mkdir(parents=True, exist_ok=True)
     binding = dict(parameters=parameters(config["seed"], 1000, config["defense"]), candidate_sha256=ranking_data.candidate_sha256,
         ranking_sha256=_tensor_hash(table["user_ids"],table["item_ids"],table["full_scores"]),

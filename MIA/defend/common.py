@@ -1,16 +1,13 @@
-"""训练期防御共用的配置、文件身份及负采样工具。"""
 from __future__ import annotations
 import hashlib
 import random
 from pathlib import Path
 from typing import Any
 
-def is_target_defense_enabled(config: dict, stage_cfg_key: str) -> bool:
-    """判断当前防御是否改变 Stage 1 的目标训练。
+SMIA_TRAINING_BASELINES = ("er", "dp_sgd")
 
-    SAL 使用专用训练器。
-    item_replacement 关闭 target_training，影子阶段始终不施加目标防御。
-    """
+
+def is_target_defense_enabled(config: dict, stage_cfg_key: str) -> bool:
 
     defense_cfg = config.get("defense", {})
     return (
@@ -20,16 +17,14 @@ def is_target_defense_enabled(config: dict, stage_cfg_key: str) -> bool:
     )
 
 def get_defense_mode(config: dict) -> str:
-    """读取规范化防御模式名称。"""
 
     mode = str(config.get("defense", {}).get("mode", "nodef")).lower()
-    if mode not in {"nodef", "sal", "item_replacement"}:
+    if mode not in {"nodef", "sal", "item_replacement", *SMIA_TRAINING_BASELINES}:
         raise ValueError(f"Unsupported defense: {mode}")
     return mode
 
 
 def file_sha256(path: str | Path) -> str:
-    """分块计算来源和缓存的哈希，避免把大型张量全部读入内存。"""
 
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
@@ -38,7 +33,6 @@ def file_sha256(path: str | Path) -> str:
     return digest.hexdigest()
 
 def get_defense_value(defense_cfg: dict, key: str, default: Any, *aliases: str) -> Any:
-    """读取防御配置值，并保留 SAL 既有参数别名行为。"""
 
     for candidate in (key, *aliases):
         if candidate in defense_cfg:
@@ -51,7 +45,6 @@ def sample_negative_items(
     num_items: int,
     rng: random.Random,
 ) -> list[int]:
-    """为推荐三元组采样训练未交互物品，不读取验证或测试正例。"""
 
     negative_items: list[int] = []
     all_items = list(range(num_items))

@@ -1,9 +1,4 @@
-"""Stage 3固定排名五段残差Transformer训练与用户表示缓存生成。
 
-目标Top-K先按顺序划成五段并对影子物品embedding做对数排名池化；Transformer仅学习
-五段之间的上下文。最终拼接冻结影子用户embedding和五个token得到384维表示。
-训练正样本来自observed社交边，负用户只排除自身和observed邻居；验证边仅用于早停。
-"""
 
 from __future__ import annotations
 
@@ -63,7 +58,6 @@ def build_ranked_item_tensors(
     num_items: int,
     topk_length: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """把变长Top-K字典整理成固定 ``[U,K]`` 物品ID和有效位置mask。"""
 
     if topk_length <= 0:
         raise ValueError("topk_length must be positive")
@@ -93,22 +87,8 @@ def precompute_rank_tokens(
     device: torch.device,
     rank_weighting: str = "log",
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """分批查找冻结影子物品 embedding 并预计算五个固定排名段 token。
 
-    Args:
-        ranked_item_ids: 目标推荐列表物品 ID，形状 ``[U,K]``。
-        ranked_item_mask: 推荐位置有效 mask，形状 ``[U,K]``。
-        shadow_item_embeddings: 冻结影子物品表示 ``[I,D]``。
-        num_rank_segments: 固定排名段数。
-        batch_size: 单次池化的用户数。
-        device: 执行查表和池化的设备。
-        rank_weighting: 仅接受正式的 ``log`` 权重。
 
-    Returns:
-        CPU 上的排名 token ``[U,S,D]`` 与有效段 mask ``[U,S]``。
-    """
-
-    # 1. 选择正式对数池化或仅供消融的均匀池化。
     if rank_weighting not in RANK_WEIGHTINGS:
         raise ValueError(
             f"Unsupported rank weighting {rank_weighting!r}; expected one of {sorted(RANK_WEIGHTINGS)}"
@@ -116,7 +96,6 @@ def precompute_rank_tokens(
     pooling_fn = pool_fixed_rank_segments
     token_batches: list[torch.Tensor] = []
     mask_batches: list[torch.Tensor] = []
-    # 2. 分批查表和池化，避免一次把全部 ``[U,K,D]`` 张量放入显存。
     for start in range(0, ranked_item_ids.shape[0], batch_size):
         stop = min(start + batch_size, ranked_item_ids.shape[0])
         ids = ranked_item_ids[start:stop].to(device)
@@ -129,7 +108,6 @@ def precompute_rank_tokens(
         )
         token_batches.append(tokens.cpu())
         mask_batches.append(token_mask.cpu())
-    # 3. 拼回 CPU 冻结缓存并进行有限性检查；训练时只更新 Transformer。
     rank_tokens = torch.cat(token_batches, dim=0)
     rank_mask = torch.cat(mask_batches, dim=0).bool()
     if not torch.isfinite(rank_tokens).all():
@@ -144,7 +122,6 @@ def encode_live_user_occurrences(
     rank_tokens: torch.Tensor,
     rank_mask: torch.Tensor,
 ) -> tuple[torch.Tensor, int]:
-    """去重一个训练batch中的用户ID，只编码一次再恢复原出现顺序。"""
 
     if occurrence_user_ids.ndim != 1 or occurrence_user_ids.numel() == 0:
         raise ValueError("occurrence_user_ids must be a non-empty vector")
@@ -167,26 +144,12 @@ def compute_all_user_outputs(
     batch_size: int,
     seed: int,
 ) -> tuple[torch.Tensor, dict]:
-    """无梯度生成全用户表示，并统计 Transformer 改变量和塌缩诊断。
 
-    Args:
-        encoder: 已选中的残差 Transformer 用户编码器。
-        shadow_user_embeddings: 冻结影子用户表示 ``[U,D]``，删除该分支时传 None。
-        rank_tokens: 冻结五段排名 token ``[U,5,D]``。
-        rank_mask: 有效段 mask ``[U,5]``。
-        batch_size: 推理批大小。
-        seed: 表示诊断抽样种子。
 
-    Returns:
-        冻结用户表示及表示塌缩/残差改变量诊断。
-    """
-
-    # 1. 切换推理模式并分批编码，禁止生成参数梯度。
     encoder.eval()
     representations: list[torch.Tensor] = []
     delta_squared = 0.0
     token_squared = 0.0
-    # 2. 同时累计残差改变量，用于判断 Transformer 是否实际利用排名 token。
     for start in range(0, rank_tokens.shape[0], batch_size):
         stop = min(start + batch_size, rank_tokens.shape[0])
         user_repr, contextual_tokens = encoder.encode_with_tokens(
@@ -200,7 +163,6 @@ def compute_all_user_outputs(
         raw = rank_tokens[start:stop] * valid
         delta_squared += float(delta.square().sum().item())
         token_squared += float(raw.square().sum().item())
-    # 3. 拼接全用户表示并计算塌缩、有效段等科研诊断。
     user_representations = torch.cat(representations, dim=0).contiguous()
     diagnostics = representation_diagnostics(user_representations, seed=seed)
     diagnostics.update(
@@ -219,7 +181,6 @@ def cosine_pair_auc(
     positive_pairs: list[tuple[int, int]],
     negative_pairs: list[tuple[int, int]],
 ) -> float:
-    """以用户表示余弦相似度计算Stage 3验证关系AUC。"""
 
     if not positive_pairs or not negative_pairs:
         raise ValueError("Stage 3 validation requires both positive and negative pairs")
@@ -243,7 +204,6 @@ def validate_encoder_checkpoint(
     source_topk_sha256: str,
     source_contract_expected: dict | None = None,
 ) -> None:
-    """拒绝旧缓存、结构错配，以及同Top-K但来自不同影子最佳模型的检查点。"""
 
     if (
         checkpoint.get("encoder_method") != encoder_method
@@ -257,7 +217,6 @@ def validate_encoder_checkpoint(
             "Remove old Stage 3/4 outputs or disable resume, then rerun Stage 3."
         )
 
-    # 额外绑定影子最佳模型，而非仅凭相同Top-K复用旧编码器。
     if source_contract_expected is not None:
         require_contract(checkpoint, source_contract_expected, "Ours encoder checkpoint")
 
@@ -274,7 +233,6 @@ def _checkpoint_payload(
     source_topk_sha256: str,
     config: dict,
 ) -> dict:
-    """组装Stage 3模型、优化器、早停器和方法标识检查点。"""
 
     return {
         **source_contract(config),
@@ -293,9 +251,7 @@ def _checkpoint_payload(
 
 
 def main() -> None:
-    """训练残差Transformer，恢复验证最佳状态并保存最终用户表示缓存。"""
 
-    # 1. 加载Stage 1 Top-K、Stage 2冻结embedding及observed/validation社交边。
     parser = argparse.ArgumentParser(
         description="Train the fixed-rank residual Transformer with relation InfoNCE."
     )
@@ -305,7 +261,6 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    # 四项消融均复用或确定性生成表示；此入口只训练完整编码器。
     if config.get("ablation", {}).get("name") is not None:
         raise ValueError("Use the retained ablation entry instead of training an ablation encoder")
     set_seed(config["seed"])
@@ -351,7 +306,6 @@ def main() -> None:
     shadow_bundle = load_bundle(str(Path(stage2_dir) / "embedding_bundle.json"), EmbeddingBundle)
     if shadow_bundle.source_topk_sha256 != source_topk_sha256:
         raise ValueError("Stage 2 shadow embeddings and target Top-K SHA256 do not match")
-    # 影子训练协议和全部导出通过审计后，才允许训练或恢复编码器。
     config["experiment"]["ours_source_contract"] = audit_shadow(
         config, Path(stage2_dir), topk_path, Path(split_dir) / "observed_edges.csv",
     )
@@ -365,7 +319,6 @@ def main() -> None:
         raise ValueError("Shadow item embedding shape does not match dataset/config")
 
     topk = read_topk_csv(topk_path)
-    # 2. 预计算排名 token；影子用户和物品 embedding 全程冻结。
     ranked_ids, ranked_mask = build_ranked_item_tensors(
         topk,
         dataset_bundle.num_users,

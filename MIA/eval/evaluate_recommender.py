@@ -1,9 +1,4 @@
-"""Stage 1目标推荐器的最终1+999采样排名评估。
 
-每位用户使用一个测试正物品和999个唯一负物品；负物品排除train/val/test全部已知正例。
-候选由dataset、seed、split和user确定，跨防御共享同一SHA256。该评估与攻击所需
-全物品Top-K完全分离。
-"""
 
 from __future__ import annotations
 
@@ -22,7 +17,8 @@ configure_runtime_environment()
 import torch
 
 from data.bundle import DatasetBundle, load_bundle
-from data.io import read_interactions_csv, read_topk_csv, write_json
+from data.io import read_interactions_csv, read_json, read_topk_csv, write_json
+from defend.common import SMIA_TRAINING_BASELINES
 from defend.item_replacement import reapply_item_replacement_on_sampled_ranking
 from train.recommender_common import load_recommender_for_inference
 from train.target_graph import (
@@ -61,12 +57,7 @@ SAMPLED_REAPPLICATION_DEFENSES = {"item_replacement"}
 
 
 def relocate_downloaded_run(config: dict, run_dir: Path) -> None:
-    """把服务器拉回的完整运行配置临时重定位到当前本地产物目录。
 
-    该操作只修改内存中的配置，不回写 ``config.resolved.yaml``。正式服务器流水线
-    无需使用它；它只用于在本地对已下载的 Top-K 防御重新计算推荐指标，而不重跑
-    目标推荐器或攻击器。
-    """
 
     resolved_run_dir = run_dir.resolve()
     runs_root = next(
@@ -93,7 +84,6 @@ def relocate_downloaded_run(config: dict, run_dir: Path) -> None:
 
 
 def resolve_positive_path(config: dict, dataset_bundle: DatasetBundle) -> str:
-    """优先读取显式测试正例路径，否则使用预处理生成的test交互。"""
 
     configured_path = config.get("recommender_eval", {}).get("ground_truth_path")
     if configured_path:
@@ -113,20 +103,7 @@ def evaluate_published_topk(
     num_users: int,
     configured_topk: int,
 ) -> dict[str, float | int | str]:
-    """直接评价对外发布列表，而不是重新调用推荐器进行候选集排序。
 
-    该口径用于 Top-K 发布后处理前后的效用比较。现有 1+999 指标仍独立保留，
-    模型指标与发布列表指标分别记录，论文使用防御后固定 1+999 结果。
-
-    Args:
-        topk: 每名用户最终可见的有序推荐列表。
-        positive_interactions: 推荐测试正例，允许同一用户存在多个正物品。
-        num_users: 预处理后的连续用户总数。
-        configured_topk: 当前实验要求的发布列表长度 K。
-
-    Returns:
-        @10、@20（K 足够时）和 @K 的平均 Recall/NDCG，以及评价用户数。
-    """
 
     if set(topk) != set(range(num_users)):
         raise ValueError("Published Top-K must contain every zero-based user id exactly once")
@@ -166,9 +143,7 @@ def evaluate_published_topk(
 
 
 def main() -> None:
-    """恢复最佳目标推荐器并在固定1+999候选上计算HR/NDCG。"""
 
-    # 1. 加载共享leave-one-out交互划分并检查协议固定为999个负例。
     parser = argparse.ArgumentParser(description="Evaluate a recommender with fixed 1+999 sampled ranking.")
     parser.add_argument("--config", required=True, help="Path to the experiment config.")
     parser.add_argument("--artifact_dir", default=None, help="Optional artifact root override.")
@@ -186,7 +161,6 @@ def main() -> None:
     if args.relocated_run_dir:
         relocate_downloaded_run(config, Path(args.relocated_run_dir))
     set_seed(config["seed"])
-    # 推荐评价与全目录Top-K必须读取同一冻结目标源，不能在当前run下另找权重。
     stage1_dir = Path(get_target_stage_dir(config, args.artifact_dir))
     eval_dir = Path(get_stage_dir(config, "recommender_eval", args.artifact_dir))
     data_dir = Path(get_data_dir(config, args.artifact_dir))
@@ -222,7 +196,6 @@ def main() -> None:
     positive_interactions = read_interactions_csv(positive_path)
     target_graph = load_target_social_graph(config, dataset_bundle)
 
-    # 2. 为每位测试用户确定性生成同一套唯一候选，排除所有已知正物品。
     ranking_data = build_sampled_ranking_data(
         num_items=dataset_bundle.num_items,
         train_interactions=train_interactions,
@@ -236,13 +209,23 @@ def main() -> None:
     if ranking_data is None:
         raise ValueError("No users are eligible for final sampled recommender evaluation.")
 
-    # 3. 恢复推荐验证最佳模型，只在候选集合内排序并计算指标。
     checkpoint_path = str(stage1_dir / "model.ckpt")
     validate_target_checkpoint_graph(checkpoint_path, target_graph)
     attacker_observed_graph_sha256 = sha256_file(
         Path(get_split_dir(config, args.artifact_dir)) / "observed_edges.csv"
     )
     validate_attacker_observed_graph(checkpoint_path, attacker_observed_graph_sha256)
+    defense_mode = str(config.get("defense", {}).get("mode", "nodef")).lower()
+    topk_dir = Path(get_stage_dir(config, "target_topk", args.artifact_dir))
+    published_topk_path = topk_dir / "topk_target.csv"
+    baseline_checkpoint_sha = None
+    if defense_mode in SMIA_TRAINING_BASELINES:
+        baseline_checkpoint_sha = sha256_file(checkpoint_path)
+        if published_topk_path.is_file():
+            publication = read_json(topk_dir / "metadata.json")
+            if (publication.get("target_checkpoint_sha256") != baseline_checkpoint_sha
+                    or publication.get("topk_sha256") != sha256_file(published_topk_path)):
+                raise ValueError("Published Top-K does not match the training baseline checkpoint")
     model, user_to_item, item_to_user, social_matrix, device = load_recommender_for_inference(
         config=config,
         dataset_bundle=dataset_bundle,
@@ -251,8 +234,6 @@ def main() -> None:
         social_edges=target_graph.edges,
         stage_cfg_key="target",
     )
-    # 4. 先固化候选及哈希。发布后处理防御必须在任何正例指标计算之前完成，
-    # 因而标准模型HR/NDCG也延迟到防御列表冻结之后再计算。
     candidate_path = Path(get_candidate_dir(config, args.artifact_dir)) / "sampled_test_candidates.pt"
     candidate_payload = {
         "users": ranking_data.users,
@@ -273,10 +254,6 @@ def main() -> None:
             )
     else:
         torch.save(candidate_payload, candidate_path)
-    # 5. 直接读取最终公开 Top-K；若当前为任一发布后处理防御，同时评价同一目标
-    # 模型的原始 Top-K，从而把列表替换造成的效用变化与模型级指标区分开。
-    topk_dir = Path(get_stage_dir(config, "target_topk", args.artifact_dir))
-    published_topk_path = topk_dir / "topk_target.csv"
     configured_topk = int(config["target"]["topk"])
     published_topk = (
         read_topk_csv(published_topk_path) if published_topk_path.is_file() else None
@@ -284,10 +261,6 @@ def main() -> None:
     original_topk_path = topk_dir / "topk_original.csv"
     original_topk = read_topk_csv(original_topk_path) if original_topk_path.is_file() else None
 
-    # 6. 发布后处理防御必须在固定1+999候选内部重新执行，而不能把全目录Top-K
-    # 强行投影为采样排名前缀。防御核心完成前不读取正例列，最终指标直接在防御后
-    # 采样Top-K中定位正例，防止被删除正例凭原模型分数重新进入前10。
-    defense_mode = str(config.get("defense", {}).get("mode", "nodef")).lower()
     defense_reapplied_metrics: dict[str, float] | None = None
     original_sampled_metrics: dict[str, float] | None = None
     defense_reapplication_diagnostics: dict | None = None
@@ -299,7 +272,6 @@ def main() -> None:
         defended_sampled_topk, original_sampled_topk, defense_reapplication_diagnostics = reapply_item_replacement_on_sampled_ranking(
             config, dataset_bundle, ranking_data, topk_dir/"item_replacement",
             Path(eval_dir)/"item_replacement")
-        # 防御列表冻结之后才计算正例指标，按新位置计分，不能再按原分数重排。
         metrics = evaluate_sampled_ranking(model=model, user_to_item=user_to_item,
             item_to_user=item_to_user, social_matrix=social_matrix,
             ranking_data=ranking_data, device=device, batch_size=batch_size)
@@ -321,7 +293,6 @@ def main() -> None:
             batch_size=batch_size,
         )
 
-    # 7. 发布列表同样只在采样防御完成后读取正例，作为独立的全目录效用诊断。
     published_topk_metrics = (
         evaluate_published_topk(
             published_topk,
@@ -343,7 +314,6 @@ def main() -> None:
         else None
     )
 
-    # 8. JSON同时保存模型基线、防御重放1+999和全目录发布列表诊断指标。
     output = {
         **target_graph.metadata(),
         "attacker_observed_graph_sha256": attacker_observed_graph_sha256,
@@ -365,6 +335,8 @@ def main() -> None:
         "negative_exclusion": "train_val_test_all_known_positives",
         **metrics,
     }
+    if baseline_checkpoint_sha is not None:
+        output["target_checkpoint_sha256"] = baseline_checkpoint_sha
     if defense_reapplied_metrics is not None:
         output["defense_reapplied_sampled_ranking_protocol"] = (
             DEFENSE_REAPPLIED_SAMPLED_RANKING_PROTOCOL

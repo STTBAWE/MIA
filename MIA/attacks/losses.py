@@ -1,8 +1,3 @@
-"""Stage 3关系对比学习损失。
-
-每条observed社交边提供anchor和唯一正用户，均匀采样的合法非邻居提供多个负用户；
-余弦InfoNCE推动相连用户表示靠近、非邻居表示远离。
-"""
 
 from __future__ import annotations
 
@@ -16,7 +11,7 @@ def relation_contrastive_loss(
     negative_repr: torch.Tensor,
     temperature: float,
 ) -> torch.Tensor:
-    """计算“一个正样本+多个均匀负样本”的余弦InfoNCE。"""
+
     if temperature <= 0.0:
         raise ValueError("temperature must be positive")
     if anchor_repr.shape != positive_repr.shape:

@@ -1,11 +1,4 @@
-"""Stage 4：在冻结的用户表示上训练并选择最强关系推断攻击器。
 
-输入：Stage 3 的用户表示缓存、observed/validation社交边以及共享训练负样本。
-核心流程：为三个学习率创建完全相同的AttackMLP，验证初始化模型和第一轮内部
-多个训练位置，再依据验证AUC选择最终攻击器。测试边不会在本文件中读取。
-输出：每个学习率的独立检查点、根目录最终 ``attack.ckpt`` 和选择元数据；
-下游 ``eval/evaluate_attack.py`` 只加载最终胜出模型进行一次测试评估。
-"""
 
 from __future__ import annotations
 
@@ -65,7 +58,6 @@ from utils.seed import set_seed
 
 
 def sha256_file(path: Path) -> str:
-    """分块计算文件SHA256，避免一次性读入大型共享负样本文件。"""
 
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -75,7 +67,6 @@ def sha256_file(path: Path) -> str:
 
 
 def collate_pair_batch(batch):
-    """把 ``PairDataset`` 样本整理成左右用户ID和二分类标签三个列表。"""
 
     left_users = [pair[0][0] for pair in batch]
     right_users = [pair[0][1] for pair in batch]
@@ -91,7 +82,6 @@ def _attack_config_signature(
     input_dim: int,
     source_topk_sha256: str,
 ) -> str:
-    """生成Stage 4配置签名，用于阻止不同审计协议之间错误resume。"""
 
     payload = {
         "seed": int(config["seed"]),
@@ -109,7 +99,6 @@ def _attack_config_signature(
 
 
 def _candidate_dir_name(candidate_index: int, learning_rate: float) -> str:
-    """构造稳定且可读的学习率候选目录名。"""
 
     lr_text = f"{learning_rate:.12g}".replace("-", "m").replace("+", "p").replace(".", "p")
     return f"candidate_{candidate_index:02d}_lr_{lr_text}"
@@ -135,24 +124,9 @@ def _checkpoint_payload(
     source_topk_sha256: str,
     config: dict,
 ) -> dict:
-    """组装可恢复训练且可追溯到具体 batch 位置的攻击器检查点。
 
-    Args:
-        epoch/batch_in_epoch/total_batches/global_step: 当前候选的精确训练位置。
-        model/optimizer/stopper: 待保存的模型、优化器和早停状态。
-        best_record: 当前学习率内部的最佳验证记录。
-        feature_mode/input_dim/representation_dim/encoder_method: 输入结构签名。
-        learning_rate/candidate_index: 候选身份。
-        attack_config_signature: Stage 4 完整协议签名。
-        config: 完整实验配置快照。
 
-    Returns:
-        可由同一候选安全 resume 的检查点字典。
-    """
-
-    # 1. 将批次位置转换为真实 epoch 完成比例，初始化检查点保持为 0。
     epoch_fraction = 0.0 if total_batches <= 0 else batch_in_epoch / total_batches
-    # 2. 同时保存模型/优化器/早停状态和方法签名，使任意验证点可恢复审计。
     return {
         **source_contract(config),
         "epoch": int(epoch),
@@ -192,27 +166,9 @@ def _evaluate_validation(
     feature_mode: str,
     neighbor_context,
 ) -> dict:
-    """只在验证边上评价一个候选，并恢复调用前的训练/推理状态。
 
-    主要职责：为Stage 4候选提供完全隔离于测试集的模型选择指标。
-    核心逻辑：记录调用前模式→执行验证→恢复模式。第一轮会在若干batch之间插入
-    验证，因此恢复``train``是保证Dropout继续生效和候选公平性的必要条件。
 
-    Args:
-        model: 当前学习率候选的AttackMLP。
-        user_representations: 已冻结的Stage 3用户表示。
-        val_pos/val_neg: 仅用于选择模型的验证正负用户对。
-        feature_mode/neighbor_context: 用户对特征模式及observed邻居上下文。
-
-    Returns:
-        包含AUC、F1、准确率、精确率和召回率的验证指标字典。
-
-    注意：本函数故意没有测试集输入接口，保证模型选择无法读取最终测试标签。
-    """
-
-    # 1. 记录原模式，因为第一轮训练中途插入验证后还要继续使用 Dropout。
     was_training = model.training
-    # 2. 仅把验证边交给统一推理函数；接口中不存在任何测试集参数。
     metrics = evaluate_pair_set(
         model=model,
         user_representations=user_representations,
@@ -224,7 +180,6 @@ def _evaluate_validation(
         feature_mode=feature_mode,
         neighbor_context=neighbor_context,
     )
-    # 3. 恢复调用前模式，避免细粒度验证改变后续训练随机序列。
     if was_training:
         model.train()
     return metrics
@@ -250,22 +205,8 @@ def _write_candidate_metadata(
     stop_reason: str | None,
     source_contract_expected: dict,
 ) -> None:
-    """持续写入单个学习率候选的训练曲线和恢复状态描述。
 
-    Args:
-        path: 候选 ``metadata.json`` 路径。
-        cache: Stage 3 用户表示缓存清单。
-        feature_mode/input_dim: Stage 4 特征模式及实际维度。
-        observed_edges/train_neg: 训练正负关系对。
-        shared_negative_path/train_negative_sha256: 共享确定性负样本证据。
-        learning_rate/candidate_index/attack_config_signature: 候选身份与协议。
-        stopper: 当前早停器状态。
-        validation_history/epoch_history: 完整验证点和 epoch 曲线。
-        completed/stop_reason: 候选终止状态。
-    """
 
-    # 1. 汇总该学习率候选的输入方法、负采样、早停和训练位置。
-    # 2. 每次验证/epoch 后覆盖当前快照，使中断后仍有完整选择证据。
     write_json(
         path,
         {
@@ -319,30 +260,7 @@ def _train_candidate(
     config: dict,
     logger,
 ) -> dict:
-    """训练一个学习率候选，并返回其最佳验证结果摘要。
 
-    主要职责：独立训练、早停和保存一个学习率对应的AttackMLP。
-    核心逻辑：恢复共同初始化→验证epoch 0→第一轮细粒度验证→完整epoch早停→
-    恢复最佳检查点。模型保存严格按真实验证AUC，patience重置才使用``min_delta``。
-
-    三个候选都会加载同一份``initial_model_state``。每轮还会重置Torch随机种子，
-    因而DataLoader顺序和Dropout掩码保持一致，学习率是候选间唯一训练差异。
-
-    Args:
-        candidate_index/learning_rate/candidate_dir: 候选身份、学习率和独立产物目录。
-        initial_model_state: 三个候选共同使用的逐元素相同初始化。
-        user_representations/train_dataset: 冻结表示和确定性Stage 4训练集。
-        val_pos/val_neg: 唯一参与模型选择的验证用户对。
-        cache/feature_mode/input_dim: 表示缓存及攻击输入契约。
-        config/logger: 完整解析配置和运行日志器。
-
-    Returns:
-        候选最佳验证AUC及对应F1、epoch、batch比例、全局step、停止原因及检查点路径。
-
-    Raises:
-        ValueError: resume检查点与当前候选协议不兼容。
-        RuntimeError: 训练集为空或没有产生任何可选验证检查点。
-    """
 
     candidate_dir.mkdir(parents=True, exist_ok=True)
     best_path = candidate_dir / "attack.ckpt"
@@ -350,7 +268,6 @@ def _train_candidate(
     metadata_path = candidate_dir / "metadata.json"
     resume = bool(config["experiment"].get("resume", False))
 
-    # 已完成候选可直接复用，但仍逐项校验，避免目录名相同而配置已变化。
     if resume and metadata_path.exists() and best_path.exists():
         existing_metadata = read_json(metadata_path)
         if existing_metadata.get("completed"):
@@ -379,7 +296,6 @@ def _train_candidate(
                 "best_checkpoint_path": str(best_path),
             }
 
-    # 1. 为本候选恢复完全相同的初始模型，再创建候选自己的优化器和早停器。
     set_seed(int(config["seed"]))
     model = AttackMLP(
         input_dim=input_dim,
@@ -398,7 +314,6 @@ def _train_candidate(
     start_epoch = 1
     global_step = 0
 
-    # 2. resume只从完整epoch末尾的last检查点继续；中途打断则安全地重跑该候选。
     if resume and last_path.exists():
         checkpoint = load_checkpoint(last_path, map_location=str(device))
         validate_attack_checkpoint(
@@ -442,7 +357,6 @@ def _train_candidate(
                 }
             }
 
-    # 3. 在任何参数更新之前评价epoch 0；它可以成为最终最佳攻击器。
     if not validation_history and bool(config["attack"].get("evaluate_initialization", True)):
         initial_metrics = _evaluate_validation(
             model=model,
@@ -497,7 +411,6 @@ def _train_candidate(
     max_epochs = int(config["attack"]["epochs"])
     stop_reason = "early_stopping" if stopper.stopped_early else "max_epochs"
     for epoch in range(start_epoch, max_epochs + 1):
-        # 每个候选在同一epoch使用相同shuffle顺序和Dropout随机流。
         set_seed(int(config["seed"]) + epoch)
         loader_generator = torch.Generator().manual_seed(int(config["seed"]) + epoch)
         train_loader = DataLoader(
@@ -554,7 +467,6 @@ def _train_candidate(
             global_step += 1
             train_progress.set_postfix(loss=f"{loss.item():.4f}")
 
-            # 第一轮中间点也参与最佳模型选择，但只有完整epoch会累计bad_evaluations。
             if batch_index in validation_schedule:
                 val_metrics = _evaluate_validation(
                     model=model,
@@ -572,8 +484,6 @@ def _train_candidate(
                     float(val_metrics["auc"]),
                     count_bad_evaluation=is_epoch_end,
                 )
-                # min_delta只控制早停耐心；最佳权重严格按实际验证AUC保存。
-                # 否则不足1e-4但确实更高的AUC会被错误丢弃。
                 record = {
                     "epoch": epoch,
                     "batch_in_epoch": batch_index,
@@ -740,22 +650,7 @@ def _train_candidate(
 
 
 def main() -> None:
-    """执行Stage 4的共享数据准备、多学习率训练和最终验证集选择。
 
-    主要职责：把Stage 3冻结表示转换为一个经过严格验证选择的关系攻击器。
-    核心逻辑：加载表示→生成observed-only负样本→构造pair feature→以相同随机条件
-    训练三个学习率→仅按验证集选胜者→复制为根检查点并记录审计元数据。
-
-    Args:
-        无；参数由命令行``--config/--stage3_dir/--stage4_dir``提供。
-
-    Returns:
-        无；结果写入Stage 4目录。
-
-    Raises:
-        ValueError: 缓存、维度、学习率或resume协议不兼容。
-        FloatingPointError: Stage 3表示包含NaN或Inf。
-    """
 
     parser = argparse.ArgumentParser(
         description="Train and select AttackMLP candidates on a frozen Stage 3 representation."
@@ -766,7 +661,6 @@ def main() -> None:
     parser.add_argument("--stage4_dir", default=None)
     args = parser.parse_args()
 
-    # 1. 解析目录和配置，只读取Stage 3、observed边及validation边。
     config = load_config(args.config)
     set_seed(config["seed"])
     data_dir = get_data_dir(config, args.artifact_dir)
@@ -785,7 +679,6 @@ def main() -> None:
             Path(source_root).parent.parent / "common" / "target_topk" / "topk_target.csv"
         )
     elif args.stage3_dir:
-        # 跨run_tag复用Stage 3时，Top-K也必须来自该Stage 3所属运行，而非当前空目录。
         source_stage3_dir = Path(args.stage3_dir).resolve()
         current_topk_path = (
             source_stage3_dir.parents[2] / "common" / "target_topk" / "topk_target.csv"
@@ -797,7 +690,6 @@ def main() -> None:
     current_topk_sha256 = sha256_target_file(current_topk_path)
     if cache.source_topk_sha256 != current_topk_sha256:
         raise ValueError("Stage 3 cache and current target Top-K SHA256 do not match")
-    # 同Top-K不足以证明表示相同；逐级审计新版影子、编码器和用户表示。
     config["experiment"]["ours_source_contract"] = audit_representation(
         config, Path(stage3_dir), current_topk_path, Path(split_dir) / "observed_edges.csv",
     )
@@ -815,7 +707,6 @@ def main() -> None:
     val_pos = read_pairs_csv(Path(split_dir) / "val_pos.csv")
     val_neg = read_pairs_csv(Path(split_dir) / "val_neg.csv")
 
-    # 2. 构造并校验可跨防御复用的确定性训练负样本；不排除或读取隐藏测试标签。
     negative_ratio = int(config["attack"]["train_negative_ratio"])
     excluded_pairs, _ = negative_pair_exclusion(config)
     generated_train_neg = generate_uniform_non_edges(
@@ -843,7 +734,6 @@ def main() -> None:
     train_labels = [1] * len(observed_edges) + [0] * len(train_neg)
     train_dataset = PairDataset(train_pairs, train_labels)
 
-    # 3. 冻结Stage 3表示，并一次性构造observed邻居上下文供所有候选共享。
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     user_representations = user_representations.to(device).detach()
     user_representations.requires_grad_(False)
@@ -871,7 +761,6 @@ def main() -> None:
         source_topk_sha256=cache.source_topk_sha256,
     )
 
-    # 若resume目录中已有旧协议根检查点，先明确拒绝，而不是静默混入新结果。
     root_best_path = stage4_dir / "attack.ckpt"
     if bool(config["experiment"].get("resume", False)) and root_best_path.exists():
         existing_root = load_checkpoint(root_best_path, map_location=str(device))
@@ -886,7 +775,6 @@ def main() -> None:
             source_contract_expected=source_contract(config),
         )
 
-    # 4. 只初始化一次基础模型，三个候选逐元素加载同一份参数。
     set_seed(int(config["seed"]))
     initial_model = AttackMLP(
         input_dim=input_dim,
@@ -924,7 +812,6 @@ def main() -> None:
         )
         candidate_summaries.append(summary)
 
-    # 5. 只依据验证AUC选出最终模型；测试评估由独立eval阶段完成。
     selected = choose_best_attack_candidate(candidate_summaries)
     selected_checkpoint = load_checkpoint(selected["best_checkpoint_path"], map_location=str(device))
     validate_attack_checkpoint(
@@ -938,13 +825,11 @@ def main() -> None:
         source_topk_sha256=cache.source_topk_sha256,
         source_contract_expected=source_contract(config),
     )
-    # 根检查点保留候选参数和恢复状态，同时增加面向汇总器的显式selected_*别名。
     final_checkpoint = build_selected_attack_checkpoint(
         selected_checkpoint,
         selected,
         candidate_summaries,
     )
-    # checkpoint和学习率已由验证AUC确定；随后在同一验证概率上校准正式F1阈值。
     selected_model = AttackMLP(
         input_dim=input_dim,
         hidden_dims=config["attack"]["hidden_dims"],

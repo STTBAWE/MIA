@@ -1,8 +1,3 @@
-"""不同社交推荐数据集共享的清洗和交互留一划分逻辑。
-
-预处理先按社交度数、用户交互数和物品交互数迭代过滤，再为每位合格用户保留
-一个测试物品、条件允许时再保留一个验证物品。该划分在所有防御之间共享。
-"""
 
 from __future__ import annotations
 
@@ -20,16 +15,7 @@ def leave_one_out_split_interactions(
     list[tuple[int, int, float]],
     list[tuple[int, int, float]],
 ]:
-    """按用户执行 leave-one-out 交互划分，不依赖 PyTorch 数据集对象。
 
-    Args:
-        interactions: 已映射的 ``(user,item,weight)`` 三元组。
-        seed: 控制每位用户留出物品的确定性随机种子。
-
-    Returns:
-        ``(train, validation, test)`` 三个互斥交互列表。
-    """
-    # 1. 先按用户和物品分组；同一用户—物品的重复记录必须留在同一划分。
     interactions_by_user: dict[int, dict[int, list[tuple[int, int, float]]]] = defaultdict(
         lambda: defaultdict(list)
     )
@@ -37,12 +23,10 @@ def leave_one_out_split_interactions(
         user_id, item_id, _ = interaction
         interactions_by_user[user_id][item_id].append(interaction)
 
-    # 2. 用局部随机源为每位用户选择一个测试物品和可选验证物品。
     rng = random.Random(seed)
     train_interactions: list[tuple[int, int, float]] = []
     val_interactions: list[tuple[int, int, float]] = []
     test_interactions: list[tuple[int, int, float]] = []
-    # 3. 物品不足时优先保证训练集；至少三个不同物品时才额外留验证物品。
     for user_id in sorted(interactions_by_user):
         item_groups = interactions_by_user[user_id]
         if len(item_groups) < 2:
@@ -62,12 +46,10 @@ def leave_one_out_split_interactions(
                 val_interactions.extend(item_groups[item_id])
             else:
                 train_interactions.extend(item_groups[item_id])
-    # 4. 三个列表仍保留输入三元组中的权重，供后续统一写盘。
     return train_interactions, val_interactions, test_interactions
 
 
 def canonical_raw_edge(user_u: str, user_v: str) -> tuple[str, str]:
-    """把原始字符串用户边规范为较小ID在前的无向边。"""
 
     if user_u == user_v:
         raise ValueError("Self-loops are not supported in social edges.")
@@ -75,13 +57,11 @@ def canonical_raw_edge(user_u: str, user_v: str) -> tuple[str, str]:
 
 
 def make_social_edges_undirected(edges: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """去除方向和重复项，得到排序后的唯一无向社交边。"""
 
     return sorted({canonical_raw_edge(user_u, user_v) for user_u, user_v in edges})
 
 
 def build_social_neighbors(edges: list[tuple[str, str]]) -> dict[str, set[str]]:
-    """建立字符串用户ID到无向邻居集合的映射。"""
 
     neighbors: dict[str, set[str]] = defaultdict(set)
     for user_u, user_v in edges:
@@ -95,7 +75,6 @@ def iteratively_filter_social_users(
     edges: list[tuple[str, str]],
     min_social_neighbors: int,
 ) -> set[str]:
-    """反复删除社交度数不足用户，直到剩余诱导子图稳定。"""
 
     if min_social_neighbors <= 0:
         return set(users)
@@ -128,22 +107,7 @@ def apply_social_rec_cleaning(
     *,
     dataset_supports_raw_score_filter: bool,
 ) -> tuple[list[InteractionRecord], list[tuple[str, str]], dict]:
-    """联合清洗交互和社交图，并返回清洗统计。
 
-    用户/物品过滤必须迭代进行，因为删除低频用户会进一步降低物品频次，反之亦然。
-
-    Args:
-        raw_interactions: 使用原始字符串 ID 的交互记录。
-        raw_edges: 使用原始字符串 ID 的社交边。
-        config: 含最少交互、物品频次和社交度数的配置。
-        dataset_supports_raw_score_filter: 当前格式是否提供可用于阈值过滤的原始分数。
-
-    Returns:
-        清洗后的交互、无向社交边及逐项计数统计。
-
-    Raises:
-        ValueError: 请求了当前格式不支持的原始评分过滤。
-    """
 
     preprocessing_cfg = config.get("preprocessing", {})
     min_user_interactions = int(preprocessing_cfg.get("min_user_interactions", 0))
@@ -158,7 +122,6 @@ def apply_social_rec_cleaning(
     )
     force_undirected_social = bool(preprocessing_cfg.get("force_undirected_social", True))
 
-    # 1. 规范社交图，并先执行最小社交度数的稳定过滤。
     social_edges = make_social_edges_undirected(raw_edges) if force_undirected_social else list(raw_edges)
     social_users = {user_id for edge in social_edges for user_id in edge}
     retained_social_users = iteratively_filter_social_users(
@@ -167,7 +130,6 @@ def apply_social_rec_cleaning(
         min_social_neighbors=min_social_neighbors,
     )
 
-    # 2. 仅对确实提供原始评分的数据集应用评分阈值。
     score_filtered_interactions: list[InteractionRecord] = []
     for user_id, item_id, weight, raw_score in raw_interactions:
         if dataset_supports_raw_score_filter and min_raw_interaction_score is not None:
@@ -179,7 +141,6 @@ def apply_social_rec_cleaning(
                 continue
         score_filtered_interactions.append((user_id, item_id, weight, raw_score))
 
-    # 3. 迭代执行用户/物品频次过滤，直到交互集合不再变化。
     current_interactions = score_filtered_interactions
     while True:
         interaction_count_by_user = Counter(user_id for user_id, _, _, _ in current_interactions)
@@ -209,7 +170,6 @@ def apply_social_rec_cleaning(
             break
         current_interactions = next_interactions
 
-    # 4. 根据最终保留用户同步裁剪社交边，并输出可审计统计。
     final_interaction_users = {user_id for user_id, _, _, _ in current_interactions}
     final_items = {item_id for _, item_id, _, _ in current_interactions}
     filtered_edges = [

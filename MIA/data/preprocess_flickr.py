@@ -1,8 +1,4 @@
-"""Flickr、CiaoDVD、Gowalla 的文本格式预处理入口。
 
-支持一个或多个交互文件合并，随后复用公共清洗、连续ID映射和leave-one-out逻辑，
-输出统一的数据清单、ID 映射和推荐交互划分。
-"""
 
 from __future__ import annotations
 
@@ -48,7 +44,6 @@ def _read_scored_interactions(
     path: str, *, expected_columns: int, score_column: int, delimiter: str | None,
     preprocessing_version: str, dataset_label: str,
 ) -> tuple[list[InteractionRecord], dict]:
-    """显式指定评分列，复用最高评分去重；不把类型列或普通文本权重误当评分。"""
 
     scores: dict[tuple[str, str], float] = {}
     conflicts: set[tuple[str, str]] = set()
@@ -74,7 +69,6 @@ def _read_scored_interactions(
             scores[key] = max(scores.get(key, score), score)
     if not scores:
         raise ValueError(f"No {dataset_label} movie ratings were parsed from {path}.")
-    # 固定原始ID对顺序；评分同时作为原始过滤依据和推荐训练边权，保留显式评分口径。
     interactions = [(u, i, score, score) for (u, i), score in sorted(scores.items())]
     return interactions, {
         "preprocessing_version": preprocessing_version,
@@ -88,7 +82,6 @@ def _read_scored_interactions(
 
 
 def _read_ciaodvd_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
-    """保留原CiaoDVD接口和输出，第5列为CSV电影评分。"""
 
     return _read_scored_interactions(path, expected_columns=6, score_column=4, delimiter=",",
                                     preprocessing_version=CIAODVD_PREPROCESSING, dataset_label="CiaoDVD")
@@ -101,7 +94,6 @@ def _read_ciaodvd_interactions(path: str) -> tuple[list[InteractionRecord], dict
 
 
 def _read_gowalla_interactions(path: str) -> tuple[list[InteractionRecord], dict]:
-    """CAPRI签到为用户、地点、时间戳；重复签到合为一条二值交互。"""
 
     pairs: set[tuple[str, str]] = set()
     source_rows = 0
@@ -122,7 +114,6 @@ def _read_gowalla_interactions(path: str) -> tuple[list[InteractionRecord], dict
             source_rows += 1
     if not pairs:
         raise ValueError(f"No Gowalla check-ins were parsed from {path}")
-    # 时间戳不是评分，签到次数也不作为边权；后续仍按现有seed随机留一划分。
     return [(u, i, 1.0, None) for u, i in sorted(pairs)], {
         "preprocessing_version": GOWALLA_PREPROCESSING,
         "source_checkin_rows": source_rows,
@@ -135,14 +126,12 @@ def _read_gowalla_interactions(path: str) -> tuple[list[InteractionRecord], dict
 
 
 def _split_tokens(line: str) -> list[str]:
-    """兼容逗号、Tab和空格分隔的原始文本行。"""
 
     normalized = line.strip().replace(",", " ").replace("\t", " ")
     return [token for token in normalized.split(" ") if token]
 
 
 def _read_raw_interactions(path: str) -> list[InteractionRecord]:
-    """读取文本交互，自动跳过表头或无法解析的行。"""
 
     interactions: list[InteractionRecord] = []
     with Path(path).open("r", encoding="utf-8") as handle:
@@ -163,7 +152,6 @@ def _read_raw_interactions(path: str) -> list[InteractionRecord]:
 
 
 def _interaction_paths(raw_cfg: dict) -> list[str]:
-    """统一解析单文件和多文件交互配置。"""
 
     configured_paths = raw_cfg.get("interactions_paths")
     if configured_paths is None:
@@ -179,7 +167,6 @@ def _interaction_paths(raw_cfg: dict) -> list[str]:
 
 
 def _read_raw_social_edges(path: str) -> list[tuple[str, str]]:
-    """读取文本社交边，过滤表头、坏行和自环。"""
 
     edges: list[tuple[str, str]] = []
     with Path(path).open("r", encoding="utf-8") as handle:
@@ -205,7 +192,6 @@ def _apply_flickr_cleaning(
     raw_edges: list[tuple[str, str]],
     config: dict,
 ) -> tuple[list[InteractionRecord], list[tuple[str, str]], dict]:
-    """只有明确提供原始评分的CiaoDVD和两个Douban文本数据集启用评分阈值。"""
 
     return apply_social_rec_cleaning(
         raw_interactions=raw_interactions,
@@ -216,20 +202,8 @@ def _apply_flickr_cleaning(
 
 
 def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
-    """完成文本数据集到标准共享产物的转换。
 
-    Args:
-        output_dir: 当前共享签名下的数据输出目录。
-        config: 含一个或多个交互文件、社交文件、过滤规则和 seed 的完整配置。
 
-    Returns:
-        标准零起始 ID 数据路径、统计与交互留一划分组成的 ``DatasetBundle``。
-
-    Raises:
-        ValueError: 原始格式非法或联合清洗后没有可训练数据。
-    """
-
-    # 1. 合并配置中的交互来源并读取社交图。
     raw_cfg = config["raw_dataset"]
     interaction_paths = _interaction_paths(raw_cfg)
     dataset_name = config["dataset"]["name"]
@@ -242,7 +216,6 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
         or raw_cfg.get("interaction_weight_mode") != "raw"
     ):
         raise ValueError("ciaodvd requires the versioned single-file maximum-score preprocessing protocol")
-    # 单独绑定CAPRI三列签到格式，禁止误用SNAP原始五列或把时间戳作为训练权重。
     if dataset_name == "gowalla" and (
         len(interaction_paths) != 1
         or raw_cfg.get("preprocessing_version") != GOWALLA_PREPROCESSING
@@ -262,7 +235,6 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
             source_interactions, parsing_stats = _read_ciaodvd_interactions(interaction_path)
             source_interaction_counts[interaction_path] = parsing_stats["source_rating_rows"]
         else:
-            # Flickr 仍按原列号、原权重和原顺序读取。
             source_interactions = _read_raw_interactions(interaction_path)
             source_interaction_counts[interaction_path] = len(source_interactions)
         raw_interactions.extend(source_interactions)
@@ -282,7 +254,6 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
         }
     )
 
-    # 2. 对清洗后实体建立连续ID，保证模型embedding可直接索引。
     user_ids = sorted(
         {user_id for user_id, _, _, _ in cleaned_interactions}.union(
             {user_id for edge in cleaned_edges for user_id in edge}
@@ -311,7 +282,6 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
         }
     )
 
-    # 3. 完成交互留一划分并保存与其他数据集一致的文件结构。
     output_root = Path(output_dir)
     ensure_dir(output_root)
     interactions_path = str(output_root / "interactions.csv")
@@ -370,12 +340,10 @@ def preprocess_text_dataset(output_dir: str, config: dict) -> DatasetBundle:
 
 
 def preprocess_flickr_dataset(output_dir: str, config: dict) -> DatasetBundle:
-    """兼容旧调用方保留的Flickr专用函数名。"""
     return preprocess_text_dataset(output_dir, config)
 
 
 def main() -> None:
-    """解析配置并执行当前文本格式数据集的预处理。"""
 
     parser = argparse.ArgumentParser(
         description="Preprocess text-format social recommendation data."

@@ -1,8 +1,3 @@
-"""攻击器的批量推理与关系分类指标计算。
-
-训练、验证和最终测试共用这里的评分函数，保证特征构造和sigmoid处理一致。
-所有函数均在 ``no_grad`` 下运行，不会修改AttackMLP或Stage 3用户表示。
-"""
 
 from __future__ import annotations
 
@@ -24,7 +19,7 @@ def score_pairs(
     neighbor_context: ObservedNeighborContext | None = None,
     feature_builder: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
 ) -> list[float]:
-    """分批构造用户对特征，返回每条关系为正边的概率。"""
+
 
     model.eval()
     scores: list[float] = []
@@ -62,7 +57,7 @@ def evaluate_pair_set(
     neighbor_context: ObservedNeighborContext | None = None,
     feature_builder: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
 ) -> dict[str, float]:
-    """合并正负用户对并计算AUC、F1、准确率、精确率和召回率。"""
+
 
     pairs = list(positive_pairs) + list(negative_pairs)
     labels = [1] * len(positive_pairs) + [0] * len(negative_pairs)
@@ -91,7 +86,7 @@ def score_pair_set(
     neighbor_context: ObservedNeighborContext | None = None,
     feature_builder: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
 ) -> tuple[list[float], list[int]]:
-    """对一个正负关系集合只推理一次，并返回概率与标签供多阈值评估。"""
+
 
     pairs = list(positive_pairs) + list(negative_pairs)
     labels = [1] * len(positive_pairs) + [0] * len(negative_pairs)

@@ -1,4 +1,4 @@
-"""En_MINER 共用流程：冻结社交影子表示，仅训练独立攻击分类器。"""
+
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from utils.seed import set_seed
 
 SELECTION_PROTOCOL = "validation_auc_only_v2"
 FEATURE_DEFINITIONS = {
+    "en_miars": "social_raw_item_mean_pair_concat_v1",
     "en_miner": "social_raw_bidirectional_l1_l2_cosine_author_bray_curtis_v1",
 }
 
@@ -72,7 +73,7 @@ def settings(config: dict, method: str) -> dict:
 
 
 def _hash(path: Path) -> str:
-    """分块读取来源和产物，避免哈希大型测试文件时额外占用内存。"""
+
 
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -82,13 +83,12 @@ def _hash(path: Path) -> str:
 
 
 def _load(path: Path):
-    """新缓存只存张量和基础类型，可安全使用 weights_only 读取。"""
 
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
 def _save(path: Path, payload) -> None:
-    """阶段中断时保留上一份完整检查点，不把半写入文件作为恢复依据。"""
+
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
@@ -106,7 +106,7 @@ def _json(path: Path, payload: dict) -> None:
 
 
 def _paths(config: dict, method: str) -> dict[str, Path]:
-    """共享影子产物仍属于 SMIA，新分类器和特征缓存按方法隔离。"""
+
 
     run = Path(config["experiment"]["output_dir"])
     root = run / "attacks" / method
@@ -126,7 +126,7 @@ def _contract(config: dict, method: str) -> dict:
     dimension, k = int(config["model"]["embedding_dim"]), int(config["target"]["topk"])
     return {**source, "method": method, "implementation": IMPLEMENTATIONS[method],
             "feature_definition": FEATURE_DEFINITIONS[method], "epsilon": EPSILON,
-            "input_dim": 8 * k,
+            "input_dim": 2 * dimension if method == "en_miars" else 8 * k,
             "embedding_dim": dimension, "topk": k, "seed": int(config["seed"]),
             "training_parameters": cfg, "source_topk_sha256": _hash(paths["topk"]),
             "train_pairs_sha256": _hash(paths["pairs"]),
@@ -139,7 +139,7 @@ def _contract(config: dict, method: str) -> dict:
 
 
 def extract_features(config: dict, method: str) -> None:
-    """缓存均值或原始社交参数与列表，不生成全部用户对特征。"""
+
 
     contract = _contract(config, method)
     paths = _paths(config, method)
@@ -162,7 +162,7 @@ def extract_features(config: dict, method: str) -> None:
 
 
 def audit_artifacts(config: dict, method: str, stage: str) -> dict:
-    """统一入口及单阶段运行都审计同一条来源链，不仅检查文件是否存在。"""
+
 
     paths = _paths(config, method)
     contract = _contract(config, method)
@@ -195,14 +195,14 @@ def audit_artifacts(config: dict, method: str, stage: str) -> dict:
 
 
 def _test_hashes(directory: Path) -> dict:
-    """只在最终评价或其恢复审计中读取测试来源，训练阶段不调用。"""
+
 
     return {name: _hash(directory / name) for name in (
         "test_pos.csv", "test_neg_balanced.csv", "test_neg_x10.csv", "test_neg_x100.csv")}
 
 
 def _dataset(pairs: list, labels: list) -> TensorDataset:
-    """DataLoader 只携带用户 ID 和标签，大型距离特征在计算设备上按批次生成。"""
+
 
     if not pairs or len(pairs) != len(labels) or any(label not in (0, 1) for label in labels):
         raise ValueError("Attack pairs and binary labels must be nonempty and aligned")
@@ -211,7 +211,7 @@ def _dataset(pairs: list, labels: list) -> TensorDataset:
 
 @torch.no_grad()
 def _score(model, builder, dataset, batch_size: int, device) -> tuple[list, list]:
-    """统一返回概率和标签；固定0.5与校准阈值共享同一组预测。"""
+
 
     model.eval()
     probabilities, labels = [], []
@@ -222,7 +222,7 @@ def _score(model, builder, dataset, batch_size: int, device) -> tuple[list, list
 
 
 def _rng_state(generator: torch.Generator) -> dict:
-    """NumPy 状态转为基础类型，保证检查点可用 weights_only 跨设备读取。"""
+
 
     name, keys, position, has_gauss, cached = np.random.get_state()
     return {"loader_generator_state": generator.get_state(), "python_rng_state": random.getstate(),
@@ -232,7 +232,7 @@ def _rng_state(generator: torch.Generator) -> dict:
 
 
 def _restore_rng(saved: dict, generator: torch.Generator) -> None:
-    """初始化网络和优化器之后才恢复随机流，防止续跑消耗位置发生偏移。"""
+
 
     generator.set_state(saved["loader_generator_state"])
     random.setstate(saved["python_rng_state"])
@@ -244,7 +244,7 @@ def _restore_rng(saved: dict, generator: torch.Generator) -> None:
 
 
 def train_attack(config: dict, method: str) -> None:
-    """两种 baseline 共用作者分类器训练，只以验证 AUC 选模、验证 F1 选阈值。"""
+
 
     contract = audit_artifacts(config, method, "features")
     paths, cfg = _paths(config, method), settings(config, method)
@@ -345,7 +345,7 @@ def train_attack(config: dict, method: str) -> None:
 
 
 def evaluate_attack(config: dict, method: str) -> None:
-    """测试仅在本阶段读取；三种比例共享验证选出的模型和阈值。"""
+
 
     contract = audit_artifacts(config, method, "attack")
     paths, cfg = _paths(config, method), settings(config, method)
@@ -375,9 +375,9 @@ def evaluate_attack(config: dict, method: str) -> None:
 
 
 def main() -> None:
-    """统一流水线通过方法名前缀定位功能，不需要额外训练目标或复制影子模型。"""
 
-    parser = argparse.ArgumentParser(description="Run an En_MINER stage")
+
+    parser = argparse.ArgumentParser(description="Run an En_MIARS / En_MINER stage")
     parser.add_argument("--config", required=True)
     parser.add_argument("--stage", required=True, choices=[f"{name}_{stage}" for name in METHODS
                                                          for stage in ("features", "attack", "eval")])

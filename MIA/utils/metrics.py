@@ -1,9 +1,3 @@
-"""攻击二分类和传统Top-K推荐指标的纯Python实现。
-
-Stage 4由验证集确定正式F1阈值，同时保留固定0.5回归指标；AUC通过带并列分数处理
-的秩统计计算。
-推荐最终1+999指标由 ``sampled_ranking.py`` 批量实现。
-"""
 
 from __future__ import annotations
 
@@ -14,22 +8,7 @@ F1_THRESHOLD_SELECTION_PROTOCOL = "validation_f1_max_v1"
 
 
 def select_f1_threshold(probabilities: list[float], labels: list[int]) -> float:
-    """只使用验证集概率选择F1最大的确定性阈值。
 
-    候选包含每个唯一预测概率和0.5。F1并列时先选择最接近0.5的阈值，距离仍
-    相同时选择较高阈值，使同一输入在不同平台得到相同结果。实现按概率分组扫描，
-    复杂度为 ``O(N log N)``，不会在每个候选上重复遍历全部样本。
-
-    Args:
-        probabilities: 验证集正类概率，必须有限且位于 ``[0,1]``。
-        labels: 与概率一一对应的二元标签。
-
-    Returns:
-        冻结后供balanced、x10和x100共同使用的阈值。
-
-    Raises:
-        ValueError: 输入为空、长度不一致或包含非法概率/标签。
-    """
 
     if len(probabilities) != len(labels) or not probabilities:
         raise ValueError("Validation probabilities and labels must be non-empty and aligned.")
@@ -44,7 +23,7 @@ def select_f1_threshold(probabilities: list[float], labels: list[int]) -> float:
         key=lambda entry: entry[0],
         reverse=True,
     )
-    candidates: list[tuple[float, float]] = []  # (F1, threshold)
+    candidates: list[tuple[float, float]] = []
     true_positive = 0
     predicted_positive = 0
     index = 0
@@ -81,27 +60,13 @@ def binary_classification_metrics(
     labels: list[int],
     threshold: float = 0.5,
 ) -> dict[str, float]:
-    """从概率和 0/1 标签计算 AUC、accuracy、precision、recall 及 F1。
 
-    Args:
-        probabilities: 正类连续概率；AUC 直接使用这些值。
-        labels: 与概率一一对应的 0/1 真值。
-        threshold: 仅用于阈值类指标的判定边界。
 
-    Returns:
-        五项二分类指标字典，所有值均位于 ``[0,1]``。
-
-    Raises:
-        ValueError: 输入长度不一致或没有样本。
-    """
-
-    # 1. 校验预测与标签一一对应且非空。
     if len(probabilities) != len(labels):
         raise ValueError("Probabilities and labels must have identical lengths.")
     if not probabilities:
         raise ValueError("At least one prediction is required.")
 
-    # 2. 固定阈值只影响 accuracy/precision/recall/F1，不参与 AUC。
     tp = fp = tn = fn = 0
     for probability, label in zip(probabilities, labels, strict=False):
         prediction = 1 if probability >= threshold else 0
@@ -121,7 +86,6 @@ def binary_classification_metrics(
         f1 = 0.0
     else:
         f1 = 2.0 * precision * recall / (precision + recall)
-    # 3. AUC 使用连续概率的秩统计，避免先阈值化造成信息损失。
     auc = roc_auc(probabilities, labels)
     return {
         "auc": auc,
@@ -133,7 +97,6 @@ def binary_classification_metrics(
 
 
 def roc_auc(probabilities: list[float], labels: list[int]) -> float:
-    """用Mann–Whitney秩统计计算ROC-AUC，并对同分样本取平均秩。"""
 
     positives = sum(labels)
     negatives = len(labels) - positives
@@ -161,7 +124,6 @@ def roc_auc(probabilities: list[float], labels: list[int]) -> float:
 
 
 def recall_at_k(predicted: list[int], ground_truth: set[int], k: int) -> float:
-    """计算单个候选集合的Recall@K。"""
 
     if not ground_truth:
         return 0.0
@@ -169,7 +131,6 @@ def recall_at_k(predicted: list[int], ground_truth: set[int], k: int) -> float:
 
 
 def ndcg_at_k(predicted: list[int], ground_truth: set[int], k: int) -> float:
-    """计算单个候选集合的NDCG@K。"""
 
     dcg = 0.0
     for rank, item_id in enumerate(predicted[:k], start=1):

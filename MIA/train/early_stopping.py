@@ -1,8 +1,3 @@
-"""Stage 1目标推荐器的1+999验证早停控制器。
-
-验证候选在排除train/val/test全部已知正物品后确定性采样，但只把val物品作为正例。
-控制器缓存验证分数最高的模型参数；测试指标不参与早停。
-"""
 
 from __future__ import annotations
 
@@ -29,7 +24,6 @@ Interaction = tuple[int, int, float]
 
 @dataclass(slots=True)
 class EarlyStoppingSettings:
-    """推荐器早停、候选规模和监控指标配置。"""
 
     enabled: bool
     eval_interval: int
@@ -42,7 +36,6 @@ class EarlyStoppingSettings:
 
 
 def get_early_stopping_settings(config: dict, stage_cfg_key: str) -> EarlyStoppingSettings:
-    """合并全局与阶段配置；当前只有目标推荐器启用推荐早停。"""
 
     stage_cfg = config.get(stage_cfg_key, {})
     cfg = {
@@ -70,7 +63,6 @@ def get_early_stopping_settings(config: dict, stage_cfg_key: str) -> EarlyStoppi
 
 
 def _load_interactions(path: str) -> list[Interaction]:
-    """读取可选交互文件；路径为空或不存在时返回空列表。"""
 
     if not path or not Path(path).exists():
         return []
@@ -78,7 +70,6 @@ def _load_interactions(path: str) -> list[Interaction]:
 
 
 def validation_score(metrics: dict[str, float], monitor: str) -> float:
-    """把HR@10和NDCG@10按配置组合成单一模型选择分数。"""
 
     if monitor == "hr_at_10":
         return metrics["hr_at_10"]
@@ -88,13 +79,11 @@ def validation_score(metrics: dict[str, float], monitor: str) -> float:
 
 
 def clone_state_dict(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """把最佳参数复制到CPU，避免后续优化原地覆盖。"""
 
     return {key: value.detach().cpu().clone() for key, value in state_dict.items()}
 
 
 class EarlyStoppingController:
-    """管理固定验证候选、最佳推荐器参数和patience。"""
 
     def __init__(
         self,
@@ -103,7 +92,6 @@ class EarlyStoppingController:
         validation_data: SampledRankingData,
         existing_checkpoint: dict | None = None,
     ) -> None:
-        """初始化新状态或从推荐器检查点恢复最佳验证记录。"""
 
         self.settings = settings
         self.validation_data = validation_data
@@ -127,7 +115,6 @@ class EarlyStoppingController:
                 self.best_model_state = selected_state
 
     def should_validate(self, epoch: int) -> bool:
-        """达到最小训练轮数后按固定间隔触发验证。"""
 
         epoch_number = epoch + 1
         if epoch_number < self.settings.min_epochs:
@@ -143,7 +130,6 @@ class EarlyStoppingController:
         social_matrix: torch.Tensor,
         device: torch.device,
     ) -> dict[str, float]:
-        """在固定1+999验证候选上计算四项推荐排名指标。"""
 
         return evaluate_sampled_ranking(
             model=model,
@@ -156,7 +142,6 @@ class EarlyStoppingController:
         )
 
     def update(self, *, epoch: int, metrics: dict[str, float], model: nn.Module) -> tuple[float, bool, bool]:
-        """更新最佳模型副本和连续未提升次数。"""
 
         score = validation_score(metrics, self.settings.monitor)
         improved = score > self.best_score + self.settings.min_delta
@@ -174,7 +159,6 @@ class EarlyStoppingController:
         return score, improved, should_stop
 
     def checkpoint_payload(self) -> dict:
-        """返回可并入目标推荐器检查点的早停信息和最佳参数。"""
 
         payload = {
             "best_validation": {
@@ -199,7 +183,6 @@ class EarlyStoppingController:
         return payload
 
     def metadata_payload(self) -> dict:
-        """返回便于JSON日志查看的最佳epoch和验证指标。"""
 
         return {
             "early_stopping_enabled": True,
@@ -216,7 +199,6 @@ class EarlyStoppingController:
         }
 
     def load_best_model(self, model: nn.Module) -> bool:
-        """训练结束时把验证分数最高的参数载回模型。"""
 
         if self.best_model_state is None:
             return False
@@ -234,26 +216,11 @@ def build_early_stopping_controller(
     existing_checkpoint: dict | None = None,
     log: Callable[[str], None] | None = None,
 ) -> EarlyStoppingController | None:
-    """构造目标推荐器早停器，并生成确定性的验证候选集合。
 
-    Args:
-        config: 完整实验配置。
-        stage_cfg_key: 当前推荐阶段；只有 ``target`` 默认启用。
-        dataset_bundle: train/val/test 交互路径及物品规模。
-        train_interactions: 当前训练交互。
-        seed: 候选采样种子。
-        existing_checkpoint: 可选 resume 状态。
-        log: 可选日志回调。
 
-    Returns:
-        已固定验证候选的控制器；配置关闭或无验证交互时返回 ``None``。
-    """
-
-    # 1. 解析阶段配置；影子推荐器或显式关闭时不创建控制器。
     settings = get_early_stopping_settings(config, stage_cfg_key)
     if not settings.enabled:
         return None
-    # 2. 加载验证交互；旧数据无验证文件时安全退化为固定 epoch 训练。
     val_interactions = _load_interactions(dataset_bundle.val_interactions_path)
     if not val_interactions:
         if log:
@@ -262,7 +229,6 @@ def build_early_stopping_controller(
                 "Rerun preprocess to enable sampled validation early stopping."
             )
         return None
-    # 3. 构造 1+N 候选时排除 train/val/test 全部已知正例，但正例只取 validation。
     test_interactions = _load_interactions(dataset_bundle.test_interactions_path)
     validation_data = build_sampled_ranking_data(
         num_items=dataset_bundle.num_items,
@@ -278,7 +244,6 @@ def build_early_stopping_controller(
         if log:
             log("[early-stopping] Disabled: validation candidate sampling produced no usable users.")
         return None
-    # 4. 记录候选 SHA256；相同 seed 的不同防御应复用完全一致的验证问题。
     if log:
         log(
             "[early-stopping] Enabled deterministic sampled validation: "
@@ -287,7 +252,6 @@ def build_early_stopping_controller(
             f"interval={settings.eval_interval}, patience={settings.patience}, "
             f"min_epochs={settings.min_epochs}"
         )
-    # 5. 可选检查点只恢复模型选择状态，不重新采样候选集。
     return EarlyStoppingController(
         settings=settings,
         validation_data=validation_data,

@@ -1,0 +1,10 @@
+{
+  "defense": {
+    "enabled": true,
+    "mode": "dp_sgd",
+    "implementation": "smia_dp_sgd_batch_gradient_v1",
+    "target_training": true,
+    "epsilon": 2.0,
+    "delta": 0.00001
+  }
+}

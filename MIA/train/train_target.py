@@ -1,8 +1,3 @@
-"""Stage 1目标社交推荐器训练入口。
-
-读取训练交互及当前防御对应的实际训练图，创建 DESIGN 或 DiffNet++。SAL 使用
-专用训练器，其余方法复用公共循环；共享真实图和攻击划分不被改变。
-"""
 
 from __future__ import annotations
 
@@ -34,7 +29,6 @@ from utils.seed import set_seed
 
 
 def _target_defense_enabled(config: dict) -> bool:
-    """记录当前 Stage 1 是否启用训练期防御，不决定是否使用 SAL 训练器。"""
 
     defense_cfg = config.get("defense", {})
     return bool(defense_cfg.get("enabled", False)) and bool(
@@ -43,9 +37,7 @@ def _target_defense_enabled(config: dict) -> bool:
 
 
 def main() -> None:
-    """加载共享数据并训练当前配置的目标推荐器。"""
 
-    # 1. 读取配置与训练交互；验证/测试交互不会加入推荐训练集。
     parser = argparse.ArgumentParser(description="Train the target social recommender on the prepared full graph.")
     parser.add_argument("--config", required=True, help="Path to the experiment config.")
     parser.add_argument("--artifact_dir", default=None, help="Optional artifact root override.")
@@ -59,8 +51,6 @@ def main() -> None:
     train_interactions_path = dataset_bundle.train_interactions_path or dataset_bundle.interactions_path
     interactions = read_interactions_csv(train_interactions_path)
     stage_dir = get_stage_dir(config, "stage1_target", args.artifact_dir)
-    # 服务方拥有完整私有图；仅 Jaccard baseline 替换训练图，observed 仍限制攻击者。
-    # 仅训练阶段可创建重构图或固定非朋友采样；后续阶段只能读取并校验。
     target_graph = load_target_social_graph(config, dataset_bundle, prepare=True)
     config["target"].update(target_graph.metadata())
     attacker_observed_graph_sha256 = sha256_file(
@@ -84,7 +74,6 @@ def main() -> None:
         target_graph.sha256,
     )
 
-    # 2. 由公共训练器分发nodef或对应防御，并保存Stage 1产物。
     embedding_bundle = train_recommender(
         config=config,
         dataset_bundle=dataset_bundle,
@@ -95,7 +84,6 @@ def main() -> None:
         resume=config["experiment"]["resume"],
         logger=logger,
     )
-    # 专用防御训练器和标准训练器都在同一出口补写目标图契约。
     annotate_target_artifacts(
         embedding_bundle.checkpoint_path,
         embedding_bundle.metadata_path,

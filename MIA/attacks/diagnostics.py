@@ -1,8 +1,3 @@
-"""Stage 3用户表示诊断。
-
-对最终 ``[用户数, 表示维度]`` 张量统计范数、逐维方差和随机用户余弦相似度，
-用来发现表示塌缩或数值异常；诊断值只写日志，不参与梯度和模型选择。
-"""
 
 from __future__ import annotations
 
@@ -17,7 +12,7 @@ def representation_diagnostics(
     seed: int,
     pair_samples: int = 20_000,
 ) -> dict[str, float | bool]:
-    """返回表示尺度、离散程度和随机用户相似度等只读诊断指标。"""
+
 
     if representation.ndim != 2 or representation.shape[0] < 2:
         raise ValueError("representation must have shape [N, D] with N >= 2")

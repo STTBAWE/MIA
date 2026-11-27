@@ -1,8 +1,3 @@
-"""SMIA基线的Stage 2--4执行入口。
-
-公共预处理、社交划分、目标推荐器和Top-K由统一运行器生成。本模块从相同Top-K出发，
-按SMIA方式构造影子图、训练影子推荐器、提取统计特征并训练原结构Discriminator。
-"""
 
 from __future__ import annotations
 
@@ -65,7 +60,7 @@ from utils.seed import set_seed
 
 
 def _torch_load(path: Path) -> Any:
-    """兼容不同PyTorch版本读取纯张量或检查点。"""
+
 
     try:
         return torch.load(path, map_location="cpu", weights_only=True)
@@ -74,7 +69,7 @@ def _torch_load(path: Path) -> Any:
 
 
 def _sha256(path: Path) -> str:
-    """分块计算产物SHA256，避免一次性把大文件读入内存。"""
+
 
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -84,21 +79,14 @@ def _sha256(path: Path) -> str:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    """创建父目录并以稳定键顺序保存UTF-8 JSON。"""
+
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
 
 def _paths(config: dict[str, Any]) -> dict[str, Path]:
-    """根据统一运行目录解析SMIA各阶段输入输出位置。
 
-    Args:
-        config: 已合并并注入 ``experiment.output_dir`` 的完整配置。
-
-    Returns:
-        公共数据、目标模型、Top-K及SMIA Stage 2--4目录映射。
-    """
 
     run_root = Path(config["experiment"]["output_dir"])
     smia_root = run_root / "attacks" / "smia"
@@ -115,22 +103,14 @@ def _paths(config: dict[str, Any]) -> dict[str, Path]:
 
 
 def _dataset_bundle(config: dict[str, Any]) -> DatasetBundle:
-    """读取两种攻击共享的预处理数据描述文件。"""
+
 
     path = _paths(config)["shared"] / "data" / "prepared" / "dataset_bundle.json"
     return load_bundle(str(path), DatasetBundle)  # type: ignore[return-value]
 
 
 def _ensure_social_split(config: dict[str, Any], bundle: DatasetBundle) -> Path:
-    """复用公共社交划分；仅在独立调用SMIA脚本且划分缺失时补建。
 
-    Args:
-        config: 包含共享目录、rho、验证比例和seed的完整配置。
-        bundle: 预处理数据清单，用于定位完整社交边。
-
-    Returns:
-        包含observed、validation和test文件的公共划分目录。
-    """
 
     split_dir = _paths(config)["shared"] / "splits"
     manifest = split_dir / "split_manifest.json"
@@ -152,14 +132,6 @@ def _write_labeled_pairs(
     negatives: list[tuple[int, int]],
     seed: int,
 ) -> None:
-    """合并正负用户对、局部打乱并保存带标签CSV。
-
-    Args:
-        path: 输出文件路径。
-        positives: 标签为1的observed社交边。
-        negatives: 标签为0的影子训练非边。
-        seed: 只控制本文件行顺序的随机种子。
-    """
 
     rows = [(left, right, 1) for left, right in positives]
     rows.extend((left, right, 0) for left, right in negatives)
@@ -172,7 +144,7 @@ def _write_labeled_pairs(
 
 
 def _read_labeled_pairs(path: Path) -> tuple[list[tuple[int, int]], list[int]]:
-    """读取SMIA训练CSV并拆成用户对与标签两个等长列表。"""
+
 
     pairs: list[tuple[int, int]] = []
     labels: list[int] = []
@@ -184,15 +156,7 @@ def _read_labeled_pairs(path: Path) -> tuple[list[tuple[int, int]], list[int]]:
 
 
 def _split_pairs(split_dir: Path, prefix: str) -> tuple[list[tuple[int, int]], list[int]]:
-    """读取指定验证/测试协议的正负边并生成对应0/1标签。
 
-    Args:
-        split_dir: 公共社交划分目录。
-        prefix: ``validation``、``balanced``、``x10``或``x100``。
-
-    Returns:
-        正边在前、负边在后的用户对列表和标签列表。
-    """
 
     positive_path = split_dir / ("val_pos.csv" if prefix == "validation" else "test_pos.csv")
     negative_name = {
@@ -207,19 +171,8 @@ def _split_pairs(split_dir: Path, prefix: str) -> tuple[list[tuple[int, int]], l
 
 
 def build_shadow_data(config: dict[str, Any]) -> None:
-    """从公共 Top-K 和 observed 社交图构造 SMIA 自己的影子数据。
 
-    1. 复用统一预处理和社交划分；2. 把目标 Top-K 转成影子交互；3. 只从
-    observed 图采样攻击训练非边；4. 保存可审计哈希。隐藏验证/测试边不参与构造。
 
-    Args:
-        config: 含公共目录、目标 Top-K、SMIA 参数和 seed 的完整配置。
-
-    Returns:
-        无；影子交互、社交边、攻击训练对和元数据写入 SMIA Stage 2 目录。
-    """
-
-    # 1. 定位公共数据、社交划分和两种攻击共享的目标 Top-K。
     paths = _paths(config)
     stage_dir = paths["shadow_data"]
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -232,11 +185,8 @@ def build_shadow_data(config: dict[str, Any]) -> None:
         raise ValueError("Target Top-K file does not match target.topk")
 
     observed_edges = read_pairs_csv(split_dir / "observed_edges.csv")
-    # 公共splits.rho已经定义攻击者可见比例；不能再乘一次SMIA shadow_ratio。
-    # SMIA与Our-MIA使用相同observed正边，但各自构造影子交互和训练攻击器。
     shadow_edges = observed_edges
 
-    # 2. 保留完整公开Top-K，并按作者顺序划分影子训练、验证和仅留出的交互。
     if set(topk) != set(range(bundle.num_users)) or any(
         item < 0 or item >= bundle.num_items for items in topk.values() for item in items
     ):
@@ -254,7 +204,6 @@ def build_shadow_data(config: dict[str, Any]) -> None:
     for split_name, rows in shadow_splits.items():
         write_interactions_csv(stage_dir / f"shadow_{split_name}_interactions.csv", rows)
     write_social_edges_csv(social_path, shadow_edges)
-    # 3. 攻击训练负例只排除 observed 边，不读取隐藏边标签。
     negatives = generate_uniform_non_edges(
         num_users=bundle.num_users,
         observed_edges=shadow_edges,
@@ -262,7 +211,6 @@ def build_shadow_data(config: dict[str, Any]) -> None:
         seed=int(config["seed"]) + 1_573_003,
     )
     _write_labeled_pairs(train_pairs_path, shadow_edges, negatives, int(config["seed"]))
-    # 4. 记录共享输入哈希和独立影子样本哈希，供公平性审计。
     _write_json(
         stage_dir / "metadata.json",
         {
@@ -290,19 +238,8 @@ def build_shadow_data(config: dict[str, Any]) -> None:
 
 
 def train_shadow(config: dict[str, Any]) -> None:
-    """使用统一推荐器类和 SMIA 自己的影子图训练影子推荐器。
 
-    复用现有DESIGN类与训练损失；独立的作者早停器只验证公开Top-K的留出项，
-    不借用目标推荐验证集。最佳检查点决定之后所有Embedding和SMIA特征。
 
-    Args:
-        config: 已解析的统一实验配置。
-
-    Returns:
-        无；推荐器检查点和分支 embedding 写入 SMIA 影子目录。
-    """
-
-    # 1. 读取 SMIA 影子交互与 observed 社交图。
     paths = _paths(config)
     paths["shadow"].mkdir(parents=True, exist_ok=True)
     bundle = _dataset_bundle(config)
@@ -311,7 +248,6 @@ def train_shadow(config: dict[str, Any]) -> None:
     interactions = read_interactions_csv(paths["shadow_data"] / "shadow_train_interactions.csv")
     social_edges = read_social_edges_csv(paths["shadow_data"] / "shadow_social_edges.csv")
     smia_cfg = config["attack_methods"]["smia"]
-    # 2. 在配置副本中注入 SMIA 原方法的影子训练超参数。
     shadow_config = copy.deepcopy(config)
     shadow_config["shadow"] = {
         "epochs": int(smia_cfg["shadow_epochs"]),
@@ -320,14 +256,12 @@ def train_shadow(config: dict[str, Any]) -> None:
         "beta": 0.0,
         "source_topk_sha256": _sha256(paths["topk"] / "topk_target.csv"),
     }
-    # 关闭公共目标早停，但通过专用工厂开启作者影子早停，两者不能混用验证数据。
     shadow_config["early_stopping"] = {
         **shadow_config.get("early_stopping", {}),
         "enabled": False,
     }
     logger = get_logger("smia_shadow", str(paths["shadow"] / "train.log"))
     log_config(logger, shadow_config)
-    # 3. 调用公共推荐器训练接口，产物仍隔离在 SMIA 分支目录。
     embedding_bundle = train_recommender(
         config=shadow_config,
         dataset_bundle=bundle,
@@ -343,7 +277,6 @@ def train_shadow(config: dict[str, Any]) -> None:
         ),
         negative_sampling_history={user: set(items) for user, items in topk.items()},
     )
-    # Stage 3必须与产生该影子模型的目标Top-K绑定。
     topk_path = paths["topk"] / "topk_target.csv"
     source_topk_sha256 = _sha256(topk_path)
     embedding_bundle.source_topk_sha256 = source_topk_sha256
@@ -351,7 +284,6 @@ def train_shadow(config: dict[str, Any]) -> None:
     metadata_path = Path(embedding_bundle.metadata_path)
     metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
     metadata["source_topk_sha256"] = source_topk_sha256
-    # 公共训练器已保存同源Top-K和最佳参数；不再二次改写检查点，以便稳定绑定下游。
     metadata["artifact_sha256"] = {
         path.name: _sha256(path)
         for path in [Path(embedding_bundle.checkpoint_path), *[
@@ -362,7 +294,6 @@ def train_shadow(config: dict[str, Any]) -> None:
         ]]
     }
     _write_json(metadata_path, metadata)
-    # 每轮记录同时标注是否真正重新验证，避免把复用指标误读为一次新评价。
     history = metadata["shadow_validation_history"]
     with (paths["shadow"] / "shadow_validation_history.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(history[0]))
@@ -371,19 +302,8 @@ def train_shadow(config: dict[str, Any]) -> None:
 
 
 def extract_features(config: dict[str, Any]) -> None:
-    """读取影子推荐器分支表示并生成冻结的 SMIA 用户特征。
 
-    拼接 ``行为表示、社交表示、Top-K物品均值、Top-K物品方差``，得到
-    ``[U,4D]`` 用户特征；该张量在攻击器训练时固定，不接收梯度。
 
-    Args:
-        config: 含 SMIA 影子目录与共享目标 Top-K 路径的完整配置。
-
-    Returns:
-        无；冻结用户特征和元数据写入 SMIA Stage 3 目录。
-    """
-
-    # 1. 加载影子DESIGN的四张原始辅助参数表和共享Top-K。
     paths = _paths(config)
     paths["features"].mkdir(parents=True, exist_ok=True)
     source_contract = audit_shadow_artifacts(config, "smia_shadow")
@@ -412,11 +332,9 @@ def extract_features(config: dict[str, Any]) -> None:
     source_topk_sha256 = _sha256(topk_path)
     if bundle.source_topk_sha256 != source_topk_sha256:
         raise ValueError("SMIA shadow model and target Top-K SHA256 do not match")
-    # 2. 按 SMIA 定义构造 ``[U,4D]`` 冻结用户特征。
     user_features = build_user_features(behavior, social, items, read_topk_csv(topk_path))
     feature_path = paths["features"] / "user_features.pt"
     torch.save(user_features, feature_path)
-    # 3. 保存张量及维度/哈希，供攻击阶段校验输入来源。
     _write_json(
         paths["features"] / "metadata.json",
         {
@@ -442,18 +360,7 @@ def _evaluate(
     device: torch.device,
     threshold: float,
 ) -> dict[str, float]:
-    """批量计算连续关系概率，并按固定阈值返回 AUC/F1 等指标。
 
-    Args:
-        model: 已训练的 SMIA Discriminator。
-        dataset: 已固定用户特征的关系样本集。
-        batch_size: 推理批大小。
-        device: 模型所在 CPU/GPU。
-        threshold: 将连续概率转换为 F1 标签的阈值；AUC 不使用该阈值。
-
-    Returns:
-        ``accuracy/auc/f1/precision/recall`` 指标字典。
-    """
 
     probabilities, labels = _score_dataset(model, dataset, batch_size, device)
     return binary_classification_metrics(probabilities, labels, threshold=threshold)
@@ -465,7 +372,7 @@ def _score_dataset(
     batch_size: int,
     device: torch.device,
 ) -> tuple[list[float], list[int]]:
-    """对SMIA关系集合只前向一次，返回连续概率和真值标签。"""
+
 
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
     probabilities: list[float] = []
@@ -480,19 +387,8 @@ def _score_dataset(
 
 
 def train_attack(config: dict[str, Any]) -> None:
-    """按原 SMIA 优化器训练 Discriminator，只用验证集选择最佳 epoch。
 
-    训练使用 SMIA 独立影子样本；验证使用统一隐藏验证边。模型只按验证AUC选择；
-    固定0.5下的F1仅作诊断，balanced/x10/x100测试集在本函数中从不读取。
 
-    Args:
-        config: 含判别器优化参数、统一验证划分和独立输出目录的完整配置。
-
-    Returns:
-        无；best/last 检查点和验证训练曲线写入 Stage 4。
-    """
-
-    # 1. 加载冻结用户特征、影子训练用户对和统一验证集。
     paths = _paths(config)
     paths["attack"].mkdir(parents=True, exist_ok=True)
     user_features = _torch_load(paths["features"] / "user_features.pt").float()
@@ -514,7 +410,6 @@ def train_attack(config: dict[str, Any]) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     seed = int(config["seed"])
     set_seed(seed)
-    # 2. 依据固定 seed 创建判别器、SGD 优化器与确定性 batch 生成器。
     model = SMIADiscriminator(
         input_dim=int(user_features.shape[1] * 4),
         dropout=float(smia_cfg["dropout"]),
@@ -545,8 +440,6 @@ def train_attack(config: dict[str, Any]) -> None:
     threshold = float(smia_cfg["decision_threshold"])
     start_epoch = 0
 
-    # 断点续跑恢复模型、优化器、早停状态和所有随机数状态，避免重启后改变batch或Dropout序列。
-    # 3. resume 同时恢复模型、优化器、早停记录和随机状态。
     if bool(config["experiment"].get("resume", False)) and last_path.is_file():
         checkpoint = _torch_load(last_path)
         required = {
@@ -591,7 +484,6 @@ def train_attack(config: dict[str, Any]) -> None:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng_state"])
         print(f"[smia/attack] resume from epoch={start_epoch}")
 
-    # 4. 逐轮训练；仅验证集可以刷新 best.ckpt 并控制 patience。
     for epoch in range(start_epoch, int(smia_cfg["attack_epochs"])):
         model.train()
         loss_total = 0.0
@@ -614,7 +506,6 @@ def train_attack(config: dict[str, Any]) -> None:
                 device=device,
                 threshold=threshold,
             )
-            # checkpoint只由验证AUC选择；固定0.5下的F1仅作训练曲线诊断。
             improved = metrics["auc"] > best_auc
             history.append(
                 {
@@ -676,7 +567,6 @@ def train_attack(config: dict[str, Any]) -> None:
             break
     if best_epoch < 0:
         raise RuntimeError("SMIA attack did not produce a validation checkpoint")
-    # 5. checkpoint已由验证AUC选定；现在只在该模型的验证概率上确定F1阈值。
     selected_checkpoint = _torch_load(best_path)
     require_contract(selected_checkpoint, source_contract, best_path)
     model.load_state_dict(selected_checkpoint["model_state"])
@@ -708,7 +598,6 @@ def train_attack(config: dict[str, Any]) -> None:
         }
     )
     torch.save(selected_checkpoint, best_path)
-    # 6. 保存验证集选择结果和完整曲线，测试指标留给独立评估阶段。
     _write_json(
         paths["attack"] / "training_metadata.json",
         {
@@ -727,19 +616,8 @@ def train_attack(config: dict[str, Any]) -> None:
 
 
 def evaluate_attack(config: dict[str, Any]) -> None:
-    """加载验证集选出的唯一 SMIA 攻击器并评估三种测试比例。
 
-    balanced、x10、x100 只改变负样本数量；三者使用相同测试正边，AUC 始终
-    基于连续 sigmoid 概率，F1 使用冻结的验证集最优阈值并同时报告固定0.5回归值。
 
-    Args:
-        config: 含统一测试划分、阈值和 SMIA Stage 4 目录的完整配置。
-
-    Returns:
-        无；最终攻击指标写入 ``attack_metrics.json``。
-    """
-
-    # 1. 恢复验证集选出的 best.ckpt 与冻结用户特征。
     paths = _paths(config)
     user_features = _torch_load(paths["features"] / "user_features.pt").float()
     feature_metadata = json.loads(
@@ -766,7 +644,6 @@ def evaluate_attack(config: dict[str, Any]) -> None:
     threshold = float(checkpoint["selected_decision_threshold"])
     batch_size = max(1024, int(config["attack_methods"]["smia"]["attack_batch_size"]))
     test_metrics: dict[str, dict[str, float]] = {}
-    # 2. 分别评估三种负样本比例，测试结果不反馈到模型选择。
     for name in ("balanced", "x10", "x100"):
         pairs, labels = _split_pairs(split_dir, name)
         probabilities, test_labels = _score_dataset(
@@ -781,7 +658,6 @@ def evaluate_attack(config: dict[str, Any]) -> None:
         test_metrics[f"test_{name}"] = metrics
     train_pair_path = paths["shadow_data"] / "attack_train_pairs.csv"
     topk_path = paths["topk"] / "topk_target.csv"
-    # 3. 汇总方法签名、共享 Top-K/训练样本哈希和最终指标。
     payload: dict[str, Any] = {
         **source_contract,
         "implementation": SMIA_IMPLEMENTATION,
@@ -808,7 +684,6 @@ def evaluate_attack(config: dict[str, Any]) -> None:
 def main() -> None:
     """解析统一运行器传入的配置和单一 SMIA 阶段并执行对应动作。"""
 
-    # 1. 读取完整配置路径及当前要执行的 SMIA 子阶段。
     parser = argparse.ArgumentParser(description="Run one refactored SMIA stage")
     parser.add_argument("--config", required=True)
     parser.add_argument(
@@ -817,10 +692,8 @@ def main() -> None:
         choices=("smia_shadow_data", "smia_shadow", "smia_features", "smia_attack", "smia_eval"),
     )
     args = parser.parse_args()
-    # 2. 恢复统一随机种子，避免独立子进程改变可复现性。
     config = load_config(args.config)
     set_seed(int(config["seed"]))
-    # 3. 将稳定阶段名映射到唯一实现函数并立即执行。
     action = {
         "smia_shadow_data": build_shadow_data,
         "smia_shadow": train_shadow,

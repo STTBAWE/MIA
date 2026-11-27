@@ -1,8 +1,3 @@
-"""社交边的observed/validation/test划分与测试非边采样。
-
-真实社交边先按 ``rho`` 暴露一部分作为攻击训练可见图，其余正边再划分为验证和测试。
-验证、balanced、x10、x100非边从完整真实图之外采样，因此最终评估标签是确定的。
-"""
 
 from __future__ import annotations
 
@@ -18,7 +13,6 @@ def _sample_without_replacement(
     sample_size: int,
     rng: random.Random,
 ) -> list[tuple[int, int]]:
-    """使用局部随机数生成器无放回抽取指定数量元素。"""
 
     if sample_size <= 0:
         return []
@@ -37,7 +31,6 @@ def sample_non_edges(
     sample_size: int,
     rng: random.Random,
 ) -> list[tuple[int, int]]:
-    """从完整用户对空间采样唯一非边，并排除给定禁用集合。"""
 
     max_possible = (num_users * (num_users - 1) // 2) - len(forbidden_edges)
     sample_size = min(sample_size, max_possible)
@@ -70,39 +63,18 @@ def split_social_edges(
     val_ratio: float,
     seed: int,
 ) -> SplitBundle:
-    """完成社交关系划分、保存全部CSV并返回产物清单。
 
-    observed边供Stage 3/4训练；val边只用于早停；三种test集合只用于最终评估。
-
-    Args:
-        edges: 清洗后的全部真实无向社交边。
-        num_users: 连续内部用户总数。
-        output_dir: 共享社交划分输出目录。
-        rho: 真实边中可被攻击者观察的比例。
-        val_ratio: 留出真实边中分配给验证集的比例。
-        seed: 控制划分和非边采样的随机种子。
-
-    Returns:
-        observed、验证和三种测试比例文件组成的 ``SplitBundle``。
-
-    Raises:
-        ValueError: 比例非法或正边不足以形成所需划分。
-    """
 
     if not 0.0 < rho < 1.0:
         raise ValueError("rho must lie in (0, 1).")
     if not 0.0 <= val_ratio < 1.0:
         raise ValueError("val_ratio must lie in [0, 1).")
 
-    # 1. 从全部真实边中抽取攻击者能够观察到的社交子图。
     rng = random.Random(seed)
     unique_edges = sorted({canonical_edge(edge[0], edge[1]) for edge in edges})
     observed_count = max(1, int(len(unique_edges) * rho))
     observed_edges = _sample_without_replacement(unique_edges, observed_count, rng)
 
-    # 2. 剩余真实边严格拆成验证正边与测试正边。
-    # 集合必须只构造一次；若写在列表推导式条件中，会为每条边重建整套集合，
-    # 在Epinions上把本应O(E)的成员判断放大为近似O(E²)。
     observed_set = set(observed_edges)
     remaining_pos = [edge for edge in unique_edges if edge not in observed_set]
     val_count = int(len(remaining_pos) * val_ratio)
@@ -110,7 +82,6 @@ def split_social_edges(
     held_out_set = set(val_pos)
     test_pos = [edge for edge in remaining_pos if edge not in held_out_set]
 
-    # 3. 评估非边排除完整真实图，保证不会把隐藏真边标为测试负样本。
     full_edge_set = set(unique_edges)
     val_neg = sample_non_edges(num_users, full_edge_set, max(1, len(val_pos)), rng)
     test_neg_balanced = sample_non_edges(
@@ -132,7 +103,6 @@ def split_social_edges(
         rng,
     )
 
-    # 4. 保存固定划分；不同防御共享同一份文件和SHA256。
     output_root = Path(output_dir)
     output_root.mkdir(parents=True, exist_ok=True)
 

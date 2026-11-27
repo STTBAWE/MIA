@@ -1,9 +1,4 @@
-"""最终攻击评估：只加载Stage 4由验证集选出的一个攻击器。
 
-本文件不会继续训练或重新选择学习率。它分别在验证集、balanced测试集以及
-x10/x100不平衡测试集上计算指标，并把所选学习率、epoch和训练步写入结果，
-供主运行器汇总。Stage 4的候选训练曲线保留在同目录 ``metadata.json`` 中。
-"""
 
 from __future__ import annotations
 
@@ -42,7 +37,6 @@ from utils.seed import set_seed
 
 
 def main() -> None:
-    """加载冻结表示和最终攻击器，完成一次不参与模型选择的测试评估。"""
 
     parser = argparse.ArgumentParser(description="Evaluate the frozen-representation attack.")
     parser.add_argument("--config", required=True)
@@ -50,7 +44,6 @@ def main() -> None:
     parser.add_argument("--stage3_dir", default=None)
     parser.add_argument("--stage4_dir", default=None)
     args = parser.parse_args()
-    # 1. 加载配置、Stage 3表示和observed图；表示在本阶段保持冻结。
     config = load_config(args.config)
     set_seed(config["seed"])
     stage3_dir = args.stage3_dir or get_stage_dir(config, "stage3_encoder", args.artifact_dir)
@@ -67,7 +60,6 @@ def main() -> None:
             Path(source_root).parent.parent / "common" / "target_topk" / "topk_target.csv"
         )
     elif args.stage3_dir:
-        # Stage 3来自其他run_tag时，使用同一来源运行的公共Top-K完成哈希校验。
         source_stage3_dir = Path(args.stage3_dir).resolve()
         current_topk_path = (
             source_stage3_dir.parents[2] / "common" / "target_topk" / "topk_target.csv"
@@ -78,7 +70,6 @@ def main() -> None:
         )
     if cache.source_topk_sha256 != sha256_file(current_topk_path):
         raise ValueError("Stage 3 cache and current target Top-K SHA256 do not match")
-    # 最终测试仅接受与当前影子最佳模型和冻结用户表示完全同源的攻击器。
     source_contract = audit_representation(
         config, Path(stage3_dir), current_topk_path, Path(split_dir) / "observed_edges.csv",
     )
@@ -94,7 +85,6 @@ def main() -> None:
         hidden_dims=config["attack"]["hidden_dims"],
         dropout=float(config["attack"]["dropout"]),
     ).to(device)
-    # 2. 根目录attack.ckpt已经由验证集从三个学习率中选出。
     checkpoint = load_checkpoint(Path(stage4_dir) / "attack.ckpt", map_location=str(device))
     validate_attack_checkpoint(
         checkpoint,
@@ -138,7 +128,6 @@ def main() -> None:
         metrics["f1_at_0_5"] = metrics_at_half["f1"]
         return metrics, metrics_at_half
 
-    # 3. 验证集用于复核保存阈值；下面三个测试集从不反向影响模型选择。
     val_metrics, val_at_half = evaluate_with_frozen_threshold(
         read_pairs_csv(Path(split_dir) / "val_pos.csv"),
         read_pairs_csv(Path(split_dir) / "val_neg.csv"),
@@ -206,7 +195,6 @@ def main() -> None:
         "test_x100": test_x100,
         "test_x100_at_0_5": test_x100_at_half,
     }
-    # 4. 保存论文汇总所需指标和完整模型选择证据。
     write_json(Path(stage4_dir) / "attack_metrics.json", output)
     logger.info("Validation metrics: %s", val_metrics)
     logger.info("Balanced test metrics: %s", test_balanced)

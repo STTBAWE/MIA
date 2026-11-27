@@ -1,8 +1,3 @@
-"""SAL社交关系隐私防御的目标推荐器训练实现。
-
-SAL先训练一个社交关系判别器区分真实边和非边，再更新推荐器，使判别器对两类用户对
-输出概率的均值与方差更接近，推荐BPR与SAL分布损失联合优化。
-"""
 
 from __future__ import annotations
 
@@ -25,10 +20,8 @@ from utils.sparse import build_recommender_matrices
 
 
 class SALDefender(nn.Module):
-    """接收两个用户表示拼接，输出其为社交边的单个logit。"""
 
     def __init__(self, input_dim: int, dropout: float = 0.5) -> None:
-        """构造 SAL 原始多层判别器；最后一层输出单个关系 logit。"""
 
         super().__init__()
         hidden_dim = max(2, int(input_dim // 2))
@@ -45,13 +38,11 @@ class SALDefender(nn.Module):
         )
 
     def forward(self, pair_features: torch.Tensor) -> torch.Tensor:
-        """将 ``[B,2D]`` 拼接用户表示映射为 ``[B]`` 社交关系 logits。"""
 
         return self.net(pair_features).squeeze(-1)
 
 
 class SALPairSampler:
-    """从完整目标社交图采样等量有向正边和随机非边。"""
 
     def __init__(
         self,
@@ -59,7 +50,6 @@ class SALPairSampler:
         num_users: int,
         rng: random.Random,
     ) -> None:
-        """从训练可见社交图建立有向正边表和邻接集合。"""
 
         self.num_users = num_users
         self.rng = rng
@@ -81,12 +71,10 @@ class SALPairSampler:
             raise ValueError("No valid social pairs were found for SAL pair sampling.")
 
     def _sample_positive(self) -> tuple[int, int]:
-        """从可见有向社交正边中均匀抽取一条边。"""
 
         return self.pos_pairs[self.rng.randrange(len(self.pos_pairs))]
 
     def _sample_negative(self) -> tuple[int, int]:
-        """随机抽取一条非自环且不在可见邻接中的有向非边。"""
 
         while True:
             user_u = self.rng.randrange(self.num_users)
@@ -95,7 +83,6 @@ class SALPairSampler:
                 return user_u, user_v
 
     def sample_balanced(self, num_positive: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """返回随机打乱的平衡用户对及0/1标签。"""
 
         num_positive = max(1, int(num_positive))
         pos_pairs = [self._sample_positive() for _ in range(num_positive)]
@@ -110,13 +97,11 @@ class SALPairSampler:
 
 
 def sal_pair_features(user_repr: torch.Tensor, pair_u: torch.Tensor, pair_v: torch.Tensor) -> torch.Tensor:
-    """拼接用户u和v的表示作为SAL判别器输入。"""
 
     return torch.cat([user_repr[pair_u], user_repr[pair_v]], dim=-1)
 
 
 def sal_distribution_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-    """度量正负对预测概率在均值和方差上的分布距离。"""
 
     probs = torch.sigmoid(logits)
     pos_probs = probs[labels > 0.5]
@@ -131,7 +116,6 @@ def sal_distribution_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.T
 
 
 class SALTargetTrainer:
-    """交替训练SAL判别器与目标推荐器。"""
 
     def __init__(
         self,
@@ -145,23 +129,8 @@ class SALTargetTrainer:
         resume: bool,
         logger: logging.Logger | None = None,
     ) -> None:
-        """创建 SAL 判别器、推荐器优化器、采样器及独立产物路径。
 
-        判别器先最小化真实边/非边分类损失；随后冻结判别器参数，推荐器通过
-        SAL 分布混淆损失缩小两类输出分布差异，同时保留推荐 BPR 目标。
 
-        Args:
-            model: 已创建的目标推荐器。
-            config: 完整实验与 SAL 参数配置。
-            dataset_bundle: 用户/物品规模和数据路径。
-            interactions/social_edges: 目标训练交互和完整私有社交边。
-            output_dir: Stage 1 防御产物目录。
-            backbone_name: DESIGN 或 DiffNet++。
-            resume: 是否继续兼容检查点。
-            logger: 可选日志器。
-        """
-
-        # 1. 保存目标推荐器、公共训练样本和实验上下文。
         self.model = model
         self.config = config
         self.dataset_bundle = dataset_bundle
@@ -177,7 +146,6 @@ class SALTargetTrainer:
         if self.defense_mode != "sal":
             raise ValueError("SALTargetTrainer only supports defense mode 'sal'")
         self.device = next(model.parameters()).device
-        # 2. 读取 SAL 权重、warmup、判别器轮数及关系对预算。
         self.embedding_dim = int(config["model"]["embedding_dim"])
         self.lambda_sal = float(get_defense_value(self.defense_cfg, "lambda_sal", 0.1, "lambda_priv", "pri_coef"))
         self.pri_ratio = float(get_defense_value(self.defense_cfg, "pri_ratio", 1.0))
@@ -188,14 +156,12 @@ class SALTargetTrainer:
         self.pair_batch_size = int(get_defense_value(self.defense_cfg, "pair_batch_size", 512))
         self.defender_dropout = float(get_defense_value(self.defense_cfg, "defender_dropout", 0.5))
         self.rng = random.Random(config["seed"])
-        # 3. 创建关系判别器；它和推荐器由两套优化器交替更新。
         self.defender = SALDefender(input_dim=2 * self.embedding_dim, dropout=self.defender_dropout).to(self.device)
         self.model_optimizer = torch.optim.Adam(self.model.parameters(), lr=self.stage_cfg["lr"])
         self.defender_optimizer = torch.optim.Adam(self.defender.parameters(), lr=self.defender_lr)
         self.criterion = nn.BCEWithLogitsLoss()
         self.resume_checkpoint = None
 
-        # 4. 所有模型、表示和诊断限制在当前 Stage 1 目录，避免覆盖其他防御。
         self.checkpoint_path = self.output_dir / "model.ckpt"
         self.user_embedding_path = self.output_dir / "user_embeddings.pt"
         self.item_embedding_path = self.output_dir / "item_embeddings.pt"
@@ -203,7 +169,6 @@ class SALTargetTrainer:
         self.bundle_path = self.output_dir / "embedding_bundle.json"
 
     def _log(self, message: str) -> None:
-        """统一写入 SAL 训练日志或标准输出。"""
 
         if self.logger is not None:
             self.logger.info(message)
@@ -211,7 +176,6 @@ class SALTargetTrainer:
             print(message)
 
     def _load_resume_state(self) -> int:
-        """校验训练通道检查点并恢复模型、判别器、优化器和早停状态。"""
 
         if not self.resume or not self.checkpoint_path.exists():
             return 0
@@ -237,7 +201,6 @@ class SALTargetTrainer:
         return int(checkpoint.get("epoch", -1)) + 1
 
     def _effective_pair_batch_size(self, num_batches_total: int, num_positive_pairs: int) -> int:
-        """依据PRI比例把每轮社交对预算换算成单个推荐batch的对数。"""
 
         configured = max(1, self.pair_batch_size)
         if self.pri_ratio <= 0:
@@ -252,7 +215,6 @@ class SALTargetTrainer:
         pair_sampler: SALPairSampler,
         num_positive_pairs: int,
     ) -> tuple[float, float]:
-        """冻结用户表示，先让SAL判别器学习当前社交泄漏信号。"""
 
         self.defender.train()
         total_loss = 0.0
@@ -274,9 +236,7 @@ class SALTargetTrainer:
         return total_loss / denom, total_acc / denom
 
     def train(self) -> EmbeddingBundle:
-        """执行推荐warmup、SAL交替训练、早停和最终embedding导出。"""
 
-        # 1. 构造推荐图、训练交互历史以及SAL平衡社交对采样器。
         self.output_dir.mkdir(parents=True, exist_ok=True)
         user_to_item, item_to_user, social_matrix = build_recommender_matrices(
             self.backbone_name,
@@ -307,7 +267,6 @@ class SALTargetTrainer:
         )
 
         for epoch in range(start_epoch, self.stage_cfg["epochs"]):
-            # warmup后才启用SAL，避免模型尚未学到推荐语义时过早施加隐私约束。
             active = epoch >= self.warmup_epochs and self.lambda_sal > 0.0
             defender_loss = 0.0
             defender_acc = 0.0
@@ -374,7 +333,6 @@ class SALTargetTrainer:
                     pair_u, pair_v, labels = pair_sampler.sample_balanced(sal_pair_batch_size, self.device)
                     logits = self.defender(sal_pair_features(user_repr, pair_u, pair_v))
                     sal_loss = sal_distribution_loss(logits, labels)
-                    # 梯度穿过已固定参数的判别器回到推荐器，使正负对输出分布靠近。
                     total_loss = rec_loss + self.lambda_sal * sal_loss
 
                 self.model_optimizer.zero_grad()
